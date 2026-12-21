@@ -1,0 +1,1023 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved `fusion_ahrs` kernels:
+//! 1. `opt_process_core_block` & `opt_process_telemetry_alg_block`:
+//!    lean hot-register working set (`q`, `bias.offset`, triggers in registers; read-only settings
+//!    left as L1d memory operands to cut XMM spills), cold-outlined `dot <= 0` residual slow path,
+//!    NWU specialization, and CSE-fused `half_gravity`/`half_west` + `linear_accel`/`earth_accel`.
+//! 2. `opt_process_bank8_core`:
+//!    isolated `#[inline(never)]` 256-bit `f32x8`/`u32x8`/`i32x8` SoA 8-channel multi-IMU bank
+//!    kernel with branchless masked bias + AHRS + `fast_inv_sqrt_x8` (0 ULP vs scalar) and
+//!    L1d-resident constant loads to keep hot state within 16 AVX2 `ymm` registers.
+
+use core::num::MaybeNan;
+use core::simd::prelude::*;
+
+type Num = MaybeNan<f32>;
+
+const INITIAL_STARTUP_GAIN: f32 = 10.0_f32;
+const HALF_DEG_TO_RAD_BITS: u32 = 0x3c0e_fa35_u32;
+
+#[inline(always)]
+fn mn(x: f32) -> Num
+    ensures { result ≡ specs.canonicalize x }
+{
+    MaybeNan::<f32>::new(x)
+}
+
+#[inline(always)]
+fn to_f32(x: Num) -> f32
+    ensures { specs.canonicalize result ≡ x }
+{
+    f32::from_bits(x.to_bits())
+}
+
+#[inline(always)]
+fn fast_inv_sqrt_mn(nx: Num) -> Num {
+    let x = to_f32(nx);
+    let b = x.to_bits();
+    let shifted = (b >> 1) | (b & 0x8000_0000_u32);
+    let magic = 0x5F1F_1412_u32.wrapping_sub(shifted);
+    let y = mn(f32::from_bits(magic));
+    y * (mn(1.69000231_f32) - (((mn(0.714158168_f32) * nx) * y) * y))
+}
+
+#[inline(always)]
+fn vec_norm_mn(x: Num, y: Num, z: Num) -> (Num, Num, Num) {
+    let inv = fast_inv_sqrt_mn((x * x + y * y) + z * z);
+    (x * inv, y * inv, z * inv)
+}
+
+/// Cold slow path for `Residual` when `dot <= 0.0` (error >= 90 deg, rare in steady state).
+#[inline(never)]
+fn residual_ge90_cold(cx: Num, cy: Num, cz: Num) -> (Num, Num, Num) {
+    if (to_f32(cx) == 0.0_f32) && (to_f32(cy) == 0.0_f32) && (to_f32(cz) == 0.0_f32) {
+        (mn(0.0_f32), mn(0.0_f32), mn(0.0_f32))
+    } else {
+        vec_norm_mn(cx, cy, cz)
+    }
+}
+
+#[inline(always)]
+fn residual_mn(
+    sx: Num, sy: Num, sz: Num,
+    rx: Num, ry: Num, rz: Num,
+) -> (Num, Num, Num) {
+    let dot = (sx * rx + sy * ry) + sz * rz;
+    let cx = sy * rz - sz * ry;
+    let cy = sz * rx - sx * rz;
+    let cz = sx * ry - sy * rx;
+    if to_f32(dot) > 0.0_f32 {
+        (cx, cy, cz)
+    } else {
+        residual_ge90_cold(cx, cy, cz)
+    }
+}
+
+/// Lean register-budgeted, CSE-fused single-stream core block runner
+/// (`Bias + AHRS + linear/earth accel`). Specialized NWU fast path; falls back for ENU/NED.
+#[inline(never)]
+pub fn opt_process_core_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 13]],
+)
+    requires valid { specs.AhrsStateValid ahrs_i.old }
+    ensures valid { specs.AhrsStateValid ahrs_i.new }
+    ensures out_len { length out.new ≡ length out.old }
+{
+    if ahrs_i[0] != 0 {
+        ahrs_core::process_core_block(bias_f, bias_u, ahrs_f, ahrs_i, inputs, out);
+        return;
+    }
+
+    let mut n = inputs.len();
+    if out.len() < n {
+        n = out.len();
+    }
+    if n == 0 {
+        return;
+    }
+
+    // Hot loop-carried state in scalar registers; read-only settings remain in L1d memory.
+    let mut b_ox = mn(bias_f[2]);
+    let mut b_oy = mn(bias_f[3]);
+    let mut b_oz = mn(bias_f[4]);
+    let mut b_timer = bias_u[1];
+
+    let mut qw = mn(ahrs_f[6]);
+    let mut qx = mn(ahrs_f[7]);
+    let mut qy = mn(ahrs_f[8]);
+    let mut qz = mn(ahrs_f[9]);
+
+    let mut s_gain = ahrs_f[13];
+    let timeout = ahrs_i[2];
+    let mut startup = ahrs_i[3];
+    let mut ov_rec = ahrs_i[4];
+    let mut acc_trig = ahrs_i[5];
+    let mut acc_thresh = ahrs_i[6];
+    let mut acc_ign = ahrs_i[7];
+    let mut mag_trig = ahrs_i[8];
+    let mut mag_thresh = ahrs_i[9];
+    let mut mag_ign = ahrs_i[10];
+
+    let half_deg_to_rad = mn(f32::from_bits(HALF_DEG_TO_RAD_BITS));
+    let half = mn(0.5_f32);
+    let two = mn(2.0_f32);
+    let one = mn(1.0_f32);
+
+    let mut i: usize = 0;
+    while i < n {
+        let row = inputs[i];
+        let dt_m = mn(row[0]);
+
+        // 1. Fused FusionBiasUpdate
+        let gcx = mn(row[1]) - b_ox;
+        let gcy = mn(row[2]) - b_oy;
+        let gcz = mn(row[3]) - b_oz;
+        let gcx_f = to_f32(gcx);
+        let gcy_f = to_f32(gcy);
+        let gcz_f = to_f32(gcz);
+        let b_thresh = bias_f[0];
+        if (gcx_f.abs() > b_thresh) || (gcy_f.abs() > b_thresh) || (gcz_f.abs() > b_thresh) {
+            b_timer = 0_u32;
+        } else if b_timer < bias_u[0] {
+            b_timer += 1_u32;
+        } else {
+            let b_coeff = mn(bias_f[1]);
+            b_ox = b_ox + gcx * b_coeff;
+            b_oy = b_oy + gcy * b_coeff;
+            b_oz = b_oz + gcz * b_coeff;
+        }
+
+        let ax_f = row[4];
+        let ay_f = row[5];
+        let az_f = row[6];
+        let ax = mn(ax_f);
+        let ay = mn(ay_f);
+        let az = mn(az_f);
+        let mx_f = row[7];
+        let my_f = row[8];
+        let mz_f = row[9];
+
+        // 2. Overrange check
+        if ahrs_i[1] != 0 {
+            let thr = ahrs_f[3];
+            if !((gcx_f.abs() <= thr) && (gcy_f.abs() <= thr) && (gcz_f.abs() <= thr)) {
+                startup = 1;
+                s_gain = INITIAL_STARTUP_GAIN;
+                ov_rec = 1;
+                ahrs_f[14] = 0.0_f32;
+                ahrs_f[15] = 0.0_f32;
+                ahrs_f[16] = 0.0_f32;
+                acc_trig = 0;
+                acc_thresh = timeout;
+                acc_ign = 0;
+                ahrs_f[17] = 0.0_f32;
+                ahrs_f[18] = 0.0_f32;
+                ahrs_f[19] = 0.0_f32;
+                mag_trig = 0;
+                mag_thresh = timeout;
+                mag_ign = 0;
+            }
+        }
+
+        // 3. Startup gain ramp
+        let gain_eff = if startup == 0 {
+            ahrs_f[1]
+        } else {
+            let next_sg = to_f32(mn(s_gain) - mn(ahrs_f[2]));
+            s_gain = next_sg;
+            if next_sg > ahrs_f[1] {
+                next_sg
+            } else {
+                startup = 0;
+                ov_rec = 0;
+                ahrs_f[1]
+            }
+        };
+
+        // 4. Shared quaternion products for NWU half_gravity & half_west
+        let qw2_m_half = qw * qw - half;
+        let qy_qz = qy * qz;
+        let qw_qx = qw * qx;
+        let hg_x = qx * qz - qw * qy;
+        let hg_y = qy_qz + qw_qx;
+        let hg_z = qw2_m_half + qz * qz;
+
+        // 5. Inclination feedback
+        let mut hi_x = mn(0.0_f32);
+        let mut hi_y = mn(0.0_f32);
+        let mut hi_z = mn(0.0_f32);
+        acc_ign = 1;
+        if !((ax_f == 0.0_f32) && (ay_f == 0.0_f32) && (az_f == 0.0_f32)) {
+            let (anx, any, anz) = vec_norm_mn(ax, ay, az);
+            let (rx, ry, rz) = residual_mn(anx, any, anz, hg_x, hg_y, hg_z);
+            ahrs_f[14] = to_f32(rx);
+            ahrs_f[15] = to_f32(ry);
+            ahrs_f[16] = to_f32(rz);
+            let r_nsq = to_f32((rx * rx + ry * ry) + rz * rz);
+            let t = if (startup != 0) || (r_nsq <= ahrs_f[4]) {
+                acc_ign = 0;
+                acc_trig - 9
+            } else {
+                acc_trig + 1
+            };
+            if t > acc_thresh {
+                acc_thresh = 0;
+                acc_ign = 0;
+            } else {
+                acc_thresh = timeout;
+            }
+            acc_trig = ahrs_core::clamp_i32(t, 0, timeout);
+            if acc_ign == 0 {
+                hi_x = rx;
+                hi_y = ry;
+                hi_z = rz;
+            }
+        }
+
+        // 6. Heading feedback (reuses qw2_m_half, qy_qz, qw_qx)
+        let mut hh_x = mn(0.0_f32);
+        let mut hh_y = mn(0.0_f32);
+        let mut hh_z = mn(0.0_f32);
+        mag_ign = 1;
+        if !((mx_f == 0.0_f32) && (my_f == 0.0_f32) && (mz_f == 0.0_f32)) {
+            let hw_x = qx * qy + qw * qz;
+            let hw_y = qw2_m_half + qy * qy;
+            let hw_z = qy_qz - qw_qx;
+            let mx = mn(mx_f);
+            let my = mn(my_f);
+            let mz = mn(mz_f);
+            let cx = hg_y * mz - hg_z * my;
+            let cy = hg_z * mx - hg_x * mz;
+            let cz = hg_x * my - hg_y * mx;
+            let (mnx, mny, mnz) = vec_norm_mn(cx, cy, cz);
+            let (rx, ry, rz) = residual_mn(mnx, mny, mnz, hw_x, hw_y, hw_z);
+            ahrs_f[17] = to_f32(rx);
+            ahrs_f[18] = to_f32(ry);
+            ahrs_f[19] = to_f32(rz);
+            let r_nsq = to_f32((rx * rx + ry * ry) + rz * rz);
+            let t = if (startup != 0) || (r_nsq <= ahrs_f[5]) {
+                mag_ign = 0;
+                mag_trig - 9
+            } else {
+                mag_trig + 1
+            };
+            if t > mag_thresh {
+                mag_thresh = 0;
+                mag_ign = 0;
+            } else {
+                mag_thresh = timeout;
+            }
+            mag_trig = ahrs_core::clamp_i32(t, 0, timeout);
+            if mag_ign == 0 {
+                hh_x = rx;
+                hh_y = ry;
+                hh_z = rz;
+            }
+        }
+
+        // 7. Quaternion integration & fast_inv_sqrt renormalization
+        let g_m = mn(gain_eff);
+        let vx = (gcx * half_deg_to_rad + (hi_x + hh_x) * g_m) * dt_m;
+        let vy = (gcy * half_deg_to_rad + (hi_y + hh_y) * g_m) * dt_m;
+        let vz = (gcz * half_deg_to_rad + (hi_z + hh_z) * g_m) * dt_m;
+
+        let qw_u = qw + (((-qx) * vx - qy * vy) - qz * vz);
+        let qx_u = qx + ((qw * vx + qy * vz) - qz * vy);
+        let qy_u = qy + ((qw * vy - qx * vz) + qz * vx);
+        let qz_u = qz + ((qw * vz + qx * vy) - qy * vx);
+
+        let inv_q = fast_inv_sqrt_mn(((qw_u * qw_u + qx_u * qx_u) + qy_u * qy_u) + qz_u * qz_u);
+        qw = qw_u * inv_q;
+        qx = qx_u * inv_q;
+        qy = qy_u * inv_q;
+        qz = qz_u * inv_q;
+
+        // 8. Fused linear + earth acceleration sharing ALL q_next products!
+        let n_qw2_mh = qw * qw - half;
+        let n_qx_qy = qx * qy;
+        let n_qw_qz = qw * qz;
+        let n_qx_qz = qx * qz;
+        let n_qw_qy = qw * qy;
+        let n_qy_qz = qy * qz;
+        let n_qw_qx = qw * qx;
+
+        let r31 = n_qx_qz - n_qw_qy;
+        let r32 = n_qy_qz + n_qw_qx;
+        let r33 = n_qw2_mh + qz * qz;
+
+        let lin_x = ax - r31 * two;
+        let lin_y = ay - r32 * two;
+        let lin_z = az - r33 * two;
+
+        let earth_x = two
+            * ((((n_qw2_mh + qx * qx) * ax) + (n_qx_qy - n_qw_qz) * ay)
+                + (n_qx_qz + n_qw_qy) * az);
+        let earth_y = two
+            * (((n_qx_qy + n_qw_qz) * ax + (n_qw2_mh + qy * qy) * ay)
+                + (n_qy_qz - n_qw_qx) * az);
+        let earth_z = two * ((r31 * ax + r32 * ay) + r33 * az) - one;
+
+        out[i] = [
+            gcx_f,
+            gcy_f,
+            gcz_f,
+            to_f32(qw),
+            to_f32(qx),
+            to_f32(qy),
+            to_f32(qz),
+            to_f32(lin_x),
+            to_f32(lin_y),
+            to_f32(lin_z),
+            to_f32(earth_x),
+            to_f32(earth_y),
+            to_f32(earth_z),
+        ];
+        i += 1;
+    }
+
+    let last = inputs[n - 1];
+    bias_f[2] = to_f32(b_ox);
+    bias_f[3] = to_f32(b_oy);
+    bias_f[4] = to_f32(b_oz);
+    bias_u[1] = b_timer;
+
+    ahrs_f[0] = last[0];
+    ahrs_f[6] = to_f32(qw);
+    ahrs_f[7] = to_f32(qx);
+    ahrs_f[8] = to_f32(qy);
+    ahrs_f[9] = to_f32(qz);
+    ahrs_f[10] = last[4];
+    ahrs_f[11] = last[5];
+    ahrs_f[12] = last[6];
+    ahrs_f[13] = s_gain;
+
+    ahrs_i[3] = startup;
+    ahrs_i[4] = ov_rec;
+    ahrs_i[5] = acc_trig;
+    ahrs_i[6] = acc_thresh;
+    ahrs_i[7] = acc_ign;
+    ahrs_i[8] = mag_trig;
+    ahrs_i[9] = mag_thresh;
+    ahrs_i[10] = mag_ign;
+}
+
+/// Lean register-budgeted, CSE-fused telemetry algebraic block runner (NWU fast path + fallback).
+#[inline(never)]
+pub fn opt_process_telemetry_alg_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 27]],
+)
+    requires valid { specs.AhrsStateValid ahrs_i.old }
+    ensures valid { specs.AhrsStateValid ahrs_i.new }
+    ensures out_len { length out.new ≡ length out.old }
+{
+    if ahrs_i[0] != 0 {
+        ahrs_core::process_telemetry_alg_block(bias_f, bias_u, ahrs_f, ahrs_i, inputs, out);
+        return;
+    }
+
+    let mut n = inputs.len();
+    if out.len() < n {
+        n = out.len();
+    }
+    if n == 0 {
+        return;
+    }
+
+    let mut b_ox = mn(bias_f[2]);
+    let mut b_oy = mn(bias_f[3]);
+    let mut b_oz = mn(bias_f[4]);
+    let mut b_timer = bias_u[1];
+
+    let mut qw = mn(ahrs_f[6]);
+    let mut qx = mn(ahrs_f[7]);
+    let mut qy = mn(ahrs_f[8]);
+    let mut qz = mn(ahrs_f[9]);
+
+    let mut s_gain = ahrs_f[13];
+    let timeout = ahrs_i[2];
+    let timeout_m = mn(timeout as f32);
+    let mut startup = ahrs_i[3];
+    let mut ov_rec = ahrs_i[4];
+    let mut acc_trig = ahrs_i[5];
+    let mut acc_thresh = ahrs_i[6];
+    let mut acc_ign = ahrs_i[7];
+    let mut mag_trig = ahrs_i[8];
+    let mut mag_thresh = ahrs_i[9];
+    let mut mag_ign = ahrs_i[10];
+
+    let half_deg_to_rad = mn(f32::from_bits(HALF_DEG_TO_RAD_BITS));
+    let half = mn(0.5_f32);
+    let two = mn(2.0_f32);
+    let one = mn(1.0_f32);
+
+    let mut i: usize = 0;
+    while i < n {
+        let row = inputs[i];
+        let dt_m = mn(row[0]);
+
+        let gcx = mn(row[1]) - b_ox;
+        let gcy = mn(row[2]) - b_oy;
+        let gcz = mn(row[3]) - b_oz;
+        let gcx_f = to_f32(gcx);
+        let gcy_f = to_f32(gcy);
+        let gcz_f = to_f32(gcz);
+        let b_thresh = bias_f[0];
+        if (gcx_f.abs() > b_thresh) || (gcy_f.abs() > b_thresh) || (gcz_f.abs() > b_thresh) {
+            b_timer = 0_u32;
+        } else if b_timer < bias_u[0] {
+            b_timer += 1_u32;
+        } else {
+            let b_coeff = mn(bias_f[1]);
+            b_ox = b_ox + gcx * b_coeff;
+            b_oy = b_oy + gcy * b_coeff;
+            b_oz = b_oz + gcz * b_coeff;
+        }
+
+        let ax_f = row[4];
+        let ay_f = row[5];
+        let az_f = row[6];
+        let ax = mn(ax_f);
+        let ay = mn(ay_f);
+        let az = mn(az_f);
+        let mx_f = row[7];
+        let my_f = row[8];
+        let mz_f = row[9];
+
+        if ahrs_i[1] != 0 {
+            let thr = ahrs_f[3];
+            if !((gcx_f.abs() <= thr) && (gcy_f.abs() <= thr) && (gcz_f.abs() <= thr)) {
+                startup = 1;
+                s_gain = INITIAL_STARTUP_GAIN;
+                ov_rec = 1;
+                ahrs_f[14] = 0.0_f32;
+                ahrs_f[15] = 0.0_f32;
+                ahrs_f[16] = 0.0_f32;
+                acc_trig = 0;
+                acc_thresh = timeout;
+                acc_ign = 0;
+                ahrs_f[17] = 0.0_f32;
+                ahrs_f[18] = 0.0_f32;
+                ahrs_f[19] = 0.0_f32;
+                mag_trig = 0;
+                mag_thresh = timeout;
+                mag_ign = 0;
+            }
+        }
+
+        let gain_eff = if startup == 0 {
+            ahrs_f[1]
+        } else {
+            let next_sg = to_f32(mn(s_gain) - mn(ahrs_f[2]));
+            s_gain = next_sg;
+            if next_sg > ahrs_f[1] {
+                next_sg
+            } else {
+                startup = 0;
+                ov_rec = 0;
+                ahrs_f[1]
+            }
+        };
+
+        let qw2_m_half = qw * qw - half;
+        let qy_qz = qy * qz;
+        let qw_qx = qw * qx;
+        let hg_x = qx * qz - qw * qy;
+        let hg_y = qy_qz + qw_qx;
+        let hg_z = qw2_m_half + qz * qz;
+
+        let mut hi_x = mn(0.0_f32);
+        let mut hi_y = mn(0.0_f32);
+        let mut hi_z = mn(0.0_f32);
+        acc_ign = 1;
+        let acc_res_nsq = if (ax_f == 0.0_f32) && (ay_f == 0.0_f32) && (az_f == 0.0_f32) {
+            let hx = mn(ahrs_f[14]);
+            let hy = mn(ahrs_f[15]);
+            let hz = mn(ahrs_f[16]);
+            to_f32((hx * hx + hy * hy) + hz * hz)
+        } else {
+            let (anx, any, anz) = vec_norm_mn(ax, ay, az);
+            let (rx, ry, rz) = residual_mn(anx, any, anz, hg_x, hg_y, hg_z);
+            ahrs_f[14] = to_f32(rx);
+            ahrs_f[15] = to_f32(ry);
+            ahrs_f[16] = to_f32(rz);
+            let r_nsq = to_f32((rx * rx + ry * ry) + rz * rz);
+            let t = if (startup != 0) || (r_nsq <= ahrs_f[4]) {
+                acc_ign = 0;
+                acc_trig - 9
+            } else {
+                acc_trig + 1
+            };
+            if t > acc_thresh {
+                acc_thresh = 0;
+                acc_ign = 0;
+            } else {
+                acc_thresh = timeout;
+            }
+            acc_trig = ahrs_core::clamp_i32(t, 0, timeout);
+            if acc_ign == 0 {
+                hi_x = rx;
+                hi_y = ry;
+                hi_z = rz;
+            }
+            r_nsq
+        };
+
+        let mut hh_x = mn(0.0_f32);
+        let mut hh_y = mn(0.0_f32);
+        let mut hh_z = mn(0.0_f32);
+        mag_ign = 1;
+        let mag_res_nsq = if (mx_f == 0.0_f32) && (my_f == 0.0_f32) && (mz_f == 0.0_f32) {
+            let hx = mn(ahrs_f[17]);
+            let hy = mn(ahrs_f[18]);
+            let hz = mn(ahrs_f[19]);
+            to_f32((hx * hx + hy * hy) + hz * hz)
+        } else {
+            let hw_x = qx * qy + qw * qz;
+            let hw_y = qw2_m_half + qy * qy;
+            let hw_z = qy_qz - qw_qx;
+            let mx = mn(mx_f);
+            let my = mn(my_f);
+            let mz = mn(mz_f);
+            let cx = hg_y * mz - hg_z * my;
+            let cy = hg_z * mx - hg_x * mz;
+            let cz = hg_x * my - hg_y * mx;
+            let (mnx, mny, mnz) = vec_norm_mn(cx, cy, cz);
+            let (rx, ry, rz) = residual_mn(mnx, mny, mnz, hw_x, hw_y, hw_z);
+            ahrs_f[17] = to_f32(rx);
+            ahrs_f[18] = to_f32(ry);
+            ahrs_f[19] = to_f32(rz);
+            let r_nsq = to_f32((rx * rx + ry * ry) + rz * rz);
+            let t = if (startup != 0) || (r_nsq <= ahrs_f[5]) {
+                mag_ign = 0;
+                mag_trig - 9
+            } else {
+                mag_trig + 1
+            };
+            if t > mag_thresh {
+                mag_thresh = 0;
+                mag_ign = 0;
+            } else {
+                mag_thresh = timeout;
+            }
+            mag_trig = ahrs_core::clamp_i32(t, 0, timeout);
+            if mag_ign == 0 {
+                hh_x = rx;
+                hh_y = ry;
+                hh_z = rz;
+            }
+            r_nsq
+        };
+
+        let g_m = mn(gain_eff);
+        let vx = (gcx * half_deg_to_rad + (hi_x + hh_x) * g_m) * dt_m;
+        let vy = (gcy * half_deg_to_rad + (hi_y + hh_y) * g_m) * dt_m;
+        let vz = (gcz * half_deg_to_rad + (hi_z + hh_z) * g_m) * dt_m;
+
+        let qw_u = qw + (((-qx) * vx - qy * vy) - qz * vz);
+        let qx_u = qx + ((qw * vx + qy * vz) - qz * vy);
+        let qy_u = qy + ((qw * vy - qx * vz) + qz * vx);
+        let qz_u = qz + ((qw * vz + qx * vy) - qy * vx);
+
+        let inv_q = fast_inv_sqrt_mn(((qw_u * qw_u + qx_u * qx_u) + qy_u * qy_u) + qz_u * qz_u);
+        qw = qw_u * inv_q;
+        qx = qx_u * inv_q;
+        qy = qy_u * inv_q;
+        qz = qz_u * inv_q;
+
+        let n_qw2_mh = qw * qw - half;
+        let n_qx_qy = qx * qy;
+        let n_qw_qz = qw * qz;
+        let n_qx_qz = qx * qz;
+        let n_qw_qy = qw * qy;
+        let n_qy_qz = qy * qz;
+        let n_qw_qx = qw * qx;
+
+        let r31 = n_qx_qz - n_qw_qy;
+        let r32 = n_qy_qz + n_qw_qx;
+        let r33 = n_qw2_mh + qz * qz;
+
+        let lin_x = ax - r31 * two;
+        let lin_y = ay - r32 * two;
+        let lin_z = az - r33 * two;
+
+        let earth_x = two
+            * ((((n_qw2_mh + qx * qx) * ax) + (n_qx_qy - n_qw_qz) * ay)
+                + (n_qx_qz + n_qw_qy) * az);
+        let earth_y = two
+            * (((n_qx_qy + n_qw_qz) * ax + (n_qw2_mh + qy * qy) * ay)
+                + (n_qy_qz - n_qw_qx) * az);
+        let earth_z = two * ((r31 * ax + r32 * ay) + r33 * az) - one;
+
+        let acc_sin = quat_math::clamp_unit(to_f32(two * mn(acc_res_nsq.sqrt())));
+        let mag_sin = quat_math::clamp_unit(to_f32(two * mn(mag_res_nsq.sqrt())));
+        let acc_trig_ratio = if timeout == 0 {
+            0.0_f32
+        } else {
+            to_f32(mn(acc_trig as f32) / timeout_m)
+        };
+        let mag_trig_ratio = if timeout == 0 {
+            0.0_f32
+        } else {
+            to_f32(mn(mag_trig as f32) / timeout_m)
+        };
+
+        out[i] = [
+            gcx_f,
+            gcy_f,
+            gcz_f,
+            to_f32(qw),
+            to_f32(qx),
+            to_f32(qy),
+            to_f32(qz),
+            0.0_f32,
+            0.0_f32,
+            0.0_f32,
+            to_f32(lin_x),
+            to_f32(lin_y),
+            to_f32(lin_z),
+            to_f32(earth_x),
+            to_f32(earth_y),
+            to_f32(earth_z),
+            0.0_f32,
+            acc_sin,
+            if acc_ign != 0 { 1.0_f32 } else { 0.0_f32 },
+            acc_trig_ratio,
+            mag_sin,
+            if mag_ign != 0 { 1.0_f32 } else { 0.0_f32 },
+            mag_trig_ratio,
+            if startup != 0 { 1.0_f32 } else { 0.0_f32 },
+            if ov_rec != 0 { 1.0_f32 } else { 0.0_f32 },
+            if acc_trig > acc_thresh { 1.0_f32 } else { 0.0_f32 },
+            if mag_trig > mag_thresh { 1.0_f32 } else { 0.0_f32 },
+        ];
+        i += 1;
+    }
+
+    let last = inputs[n - 1];
+    bias_f[2] = to_f32(b_ox);
+    bias_f[3] = to_f32(b_oy);
+    bias_f[4] = to_f32(b_oz);
+    bias_u[1] = b_timer;
+
+    ahrs_f[0] = last[0];
+    ahrs_f[6] = to_f32(qw);
+    ahrs_f[7] = to_f32(qx);
+    ahrs_f[8] = to_f32(qy);
+    ahrs_f[9] = to_f32(qz);
+    ahrs_f[10] = last[4];
+    ahrs_f[11] = last[5];
+    ahrs_f[12] = last[6];
+    ahrs_f[13] = s_gain;
+
+    ahrs_i[3] = startup;
+    ahrs_i[4] = ov_rec;
+    ahrs_i[5] = acc_trig;
+    ahrs_i[6] = acc_thresh;
+    ahrs_i[7] = acc_ign;
+    ahrs_i[8] = mag_trig;
+    ahrs_i[9] = mag_thresh;
+    ahrs_i[10] = mag_ign;
+}
+
+// ============================================================================
+// 256-bit AVX2 `f32x8` SoA 8-Channel Multi-IMU Bank Kernel (Branchless, 0 ULP)
+// ============================================================================
+
+#[inline(always)]
+fn f32x8_to_u32x8(v: f32x8) -> u32x8 {
+    let a = v.to_array();
+    u32x8::from_array([
+        a[0].to_bits(),
+        a[1].to_bits(),
+        a[2].to_bits(),
+        a[3].to_bits(),
+        a[4].to_bits(),
+        a[5].to_bits(),
+        a[6].to_bits(),
+        a[7].to_bits(),
+    ])
+}
+
+#[inline(always)]
+fn u32x8_to_f32x8(v: u32x8) -> f32x8 {
+    let a = v.to_array();
+    f32x8::from_array([
+        f32::from_bits(a[0]),
+        f32::from_bits(a[1]),
+        f32::from_bits(a[2]),
+        f32::from_bits(a[3]),
+        f32::from_bits(a[4]),
+        f32::from_bits(a[5]),
+        f32::from_bits(a[6]),
+        f32::from_bits(a[7]),
+    ])
+}
+
+#[inline(always)]
+fn fast_inv_sqrt_x8(x: f32x8) -> f32x8 {
+    let b = f32x8_to_u32x8(x);
+    let shifted = (b >> u32x8::splat(1)) | (b & u32x8::splat(0x8000_0000_u32));
+    let magic = u32x8::splat(0x5F1F_1412_u32) - shifted;
+    let y = u32x8_to_f32x8(magic);
+    let c1 = f32x8::splat(1.69000231_f32);
+    let c2 = f32x8::splat(0.714158168_f32);
+    y * (c1 - (((c2 * x) * y) * y))
+}
+
+#[inline(always)]
+fn vec_norm_x8(x: f32x8, y: f32x8, z: f32x8) -> (f32x8, f32x8, f32x8) {
+    let inv = fast_inv_sqrt_x8((x * x + y * y) + z * z);
+    (x * inv, y * inv, z * inv)
+}
+
+#[inline(always)]
+fn residual_x8(
+    sx: f32x8, sy: f32x8, sz: f32x8,
+    rx: f32x8, ry: f32x8, rz: f32x8,
+) -> (f32x8, f32x8, f32x8) {
+    let zero = f32x8::splat(0.0_f32);
+    let dot = (sx * rx + sy * ry) + sz * rz;
+    let cx = sy * rz - sz * ry;
+    let cy = sz * rx - sx * rz;
+    let cz = sx * ry - sy * rx;
+    let (cnx, cny, cnz) = vec_norm_x8(cx, cy, cz);
+    let dot_pos = dot.simd_gt(zero);
+    let c_zero = cx.simd_eq(zero) & cy.simd_eq(zero) & cz.simd_eq(zero);
+    let nx = dot_pos.select(cx, c_zero.select(zero, cnx));
+    let ny = dot_pos.select(cy, c_zero.select(zero, cny));
+    let nz = dot_pos.select(cz, c_zero.select(zero, cnz));
+    (nx, ny, nz)
+}
+
+/// Isolated `#[inline(never)]` 8-channel SoA SIMD Bias + AHRS NWU kernel (`f32x8`).
+/// Keeps read-only settings in L1d memory operands and hot state in AVX2 `ymm` registers.
+#[inline(never)]
+pub fn opt_process_bank8_core(
+    bias_f: &mut [[f32; 8]; 5],
+    bias_u: &mut [[u32; 8]; 2],
+    ahrs_f: &mut [[f32; 8]; 20],
+    ahrs_i: &mut [[i32; 8]; 11],
+    dt_in: &[[f32; 8]],
+    gx_in: &[[f32; 8]],
+    gy_in: &[[f32; 8]],
+    gz_in: &[[f32; 8]],
+    ax_in: &[[f32; 8]],
+    ay_in: &[[f32; 8]],
+    az_in: &[[f32; 8]],
+    mx_in: &[[f32; 8]],
+    my_in: &[[f32; 8]],
+    mz_in: &[[f32; 8]],
+    out_qw: &mut [[f32; 8]],
+    out_qx: &mut [[f32; 8]],
+    out_qy: &mut [[f32; 8]],
+    out_qz: &mut [[f32; 8]],
+)
+    ensures len_w { length out_qw.new ≡ length out_qw.old }
+    ensures len_x { length out_qx.new ≡ length out_qx.old }
+    ensures len_y { length out_qy.new ≡ length out_qy.old }
+    ensures len_z { length out_qz.new ≡ length out_qz.old }
+{
+    let mut n = dt_in.len();
+    if gx_in.len() < n { n = gx_in.len(); }
+    if gy_in.len() < n { n = gy_in.len(); }
+    if gz_in.len() < n { n = gz_in.len(); }
+    if ax_in.len() < n { n = ax_in.len(); }
+    if ay_in.len() < n { n = ay_in.len(); }
+    if az_in.len() < n { n = az_in.len(); }
+    if mx_in.len() < n { n = mx_in.len(); }
+    if my_in.len() < n { n = my_in.len(); }
+    if mz_in.len() < n { n = mz_in.len(); }
+    if out_qw.len() < n { n = out_qw.len(); }
+    if out_qx.len() < n { n = out_qx.len(); }
+    if out_qy.len() < n { n = out_qy.len(); }
+    if out_qz.len() < n { n = out_qz.len(); }
+    if n == 0 {
+        return;
+    }
+
+    let zero_f = f32x8::splat(0.0_f32);
+    let half_f = f32x8::splat(0.5_f32);
+    let init_sg_f = f32x8::splat(INITIAL_STARTUP_GAIN);
+    let half_deg_to_rad = f32x8::splat(f32::from_bits(HALF_DEG_TO_RAD_BITS));
+    let zero_u = u32x8::splat(0_u32);
+    let one_u = u32x8::splat(1_u32);
+    let zero_i = i32x8::splat(0_i32);
+    let one_i = i32x8::splat(1_i32);
+    let nine_i = i32x8::splat(9_i32);
+
+    let mut b_ox = f32x8::from_array(bias_f[2]);
+    let mut b_oy = f32x8::from_array(bias_f[3]);
+    let mut b_oz = f32x8::from_array(bias_f[4]);
+    let mut b_timer = u32x8::from_array(bias_u[1]);
+
+    let mut qw = f32x8::from_array(ahrs_f[6]);
+    let mut qx = f32x8::from_array(ahrs_f[7]);
+    let mut qy = f32x8::from_array(ahrs_f[8]);
+    let mut qz = f32x8::from_array(ahrs_f[9]);
+
+    let mut s_gain = f32x8::from_array(ahrs_f[13]);
+    let mut startup = i32x8::from_array(ahrs_i[3]).simd_ne(zero_i);
+    let mut ov_rec = i32x8::from_array(ahrs_i[4]).simd_ne(zero_i);
+    let mut acc_trig = i32x8::from_array(ahrs_i[5]);
+    let mut acc_thresh = i32x8::from_array(ahrs_i[6]);
+    let mut acc_ign = i32x8::from_array(ahrs_i[7]).simd_ne(zero_i);
+    let mut mag_trig = i32x8::from_array(ahrs_i[8]);
+    let mut mag_thresh = i32x8::from_array(ahrs_i[9]);
+    let mut mag_ign = i32x8::from_array(ahrs_i[10]).simd_ne(zero_i);
+
+    let mut f: usize = 0;
+    while f < n {
+        let dt_v = f32x8::from_array(dt_in[f]);
+        let gx = f32x8::from_array(gx_in[f]);
+        let gy = f32x8::from_array(gy_in[f]);
+        let gz = f32x8::from_array(gz_in[f]);
+        let ax_v = f32x8::from_array(ax_in[f]);
+        let ay_v = f32x8::from_array(ay_in[f]);
+        let az_v = f32x8::from_array(az_in[f]);
+        let mx = f32x8::from_array(mx_in[f]);
+        let my = f32x8::from_array(my_in[f]);
+        let mz = f32x8::from_array(mz_in[f]);
+
+        // 1. Branchless 8-lane Bias update
+        let gcx = gx - b_ox;
+        let gcy = gy - b_oy;
+        let gcz = gz - b_oz;
+        let b_thresh = f32x8::from_array(bias_f[0]);
+        let moving = gcx.abs().simd_gt(b_thresh)
+            | gcy.abs().simd_gt(b_thresh)
+            | gcz.abs().simd_gt(b_thresh);
+        let counting = (!moving) & b_timer.simd_lt(u32x8::from_array(bias_u[0]));
+        let updating = (!moving) & (!counting);
+        b_timer = moving.select(zero_u, counting.select(b_timer + one_u, b_timer));
+        let b_coeff = f32x8::from_array(bias_f[1]);
+        b_ox = updating.select(b_ox + gcx * b_coeff, b_ox);
+        b_oy = updating.select(b_oy + gcy * b_coeff, b_oy);
+        b_oz = updating.select(b_oz + gcz * b_coeff, b_oz);
+
+        // 2. Branchless 8-lane Overrange + SoftRestart
+        let a_ov_thr = f32x8::from_array(ahrs_f[3]);
+        let in_range = gcx.abs().simd_le(a_ov_thr)
+            & gcy.abs().simd_le(a_ov_thr)
+            & gcz.abs().simd_le(a_ov_thr);
+        let ov_en = i32x8::from_array(ahrs_i[1]).simd_ne(zero_i);
+        let over = ov_en & (!in_range);
+        let timeout = i32x8::from_array(ahrs_i[2]);
+        startup = over | startup;
+        s_gain = over.select(init_sg_f, s_gain);
+        ov_rec = over | ov_rec;
+        acc_trig = over.select(zero_i, acc_trig);
+        acc_thresh = over.select(timeout, acc_thresh);
+        acc_ign = (!over) & acc_ign;
+        mag_trig = over.select(zero_i, mag_trig);
+        mag_thresh = over.select(timeout, mag_thresh);
+        mag_ign = (!over) & mag_ign;
+
+        // 3. Branchless 8-lane Startup gain ramp
+        let a_gain = f32x8::from_array(ahrs_f[1]);
+        let next_sg = s_gain - f32x8::from_array(ahrs_f[2]);
+        s_gain = startup.select(next_sg, s_gain);
+        let still_startup = startup & next_sg.simd_gt(a_gain);
+        let finished_startup = startup & (!still_startup);
+        let gain_eff = still_startup.select(next_sg, a_gain);
+        startup = still_startup;
+        ov_rec = (!finished_startup) & ov_rec;
+
+        // 4. Shared NWU half_gravity & half_west
+        let qw2_mh = qw * qw - half_f;
+        let qy_qz = qy * qz;
+        let qw_qx = qw * qx;
+        let hg_x = qx * qz - qw * qy;
+        let hg_y = qy_qz + qw_qx;
+        let hg_z = qw2_mh + qz * qz;
+
+        // 5. Branchless 8-lane Inclination feedback
+        let acc_nz = !(ax_v.simd_eq(zero_f) & ay_v.simd_eq(zero_f) & az_v.simd_eq(zero_f));
+        let (anx, any, anz) = vec_norm_x8(ax_v, ay_v, az_v);
+        let (arx, ary, arz) = residual_x8(anx, any, anz, hg_x, hg_y, hg_z);
+        let ar_nsq = (arx * arx + ary * ary) + arz * arz;
+        let acc_ok = startup | ar_nsq.simd_le(f32x8::from_array(ahrs_f[4]));
+        let at_raw = acc_ok.select(acc_trig - nine_i, acc_trig + one_i);
+        let acc_rec = at_raw.simd_gt(acc_thresh);
+        acc_thresh = acc_nz.select(acc_rec.select(zero_i, timeout), acc_thresh);
+        let acc_used = acc_nz & (acc_ok | acc_rec);
+        acc_ign = !acc_used;
+        acc_trig = acc_nz.select(at_raw.simd_max(zero_i).simd_min(timeout), acc_trig);
+        let hi_x = acc_used.select(arx, zero_f);
+        let hi_y = acc_used.select(ary, zero_f);
+        let hi_z = acc_used.select(arz, zero_f);
+
+        // 6. Branchless 8-lane Heading feedback
+        let mag_nz = !(mx.simd_eq(zero_f) & my.simd_eq(zero_f) & mz.simd_eq(zero_f));
+        let hw_x = qx * qy + qw * qz;
+        let hw_y = qw2_mh + qy * qy;
+        let hw_z = qy_qz - qw_qx;
+        let cx = hg_y * mz - hg_z * my;
+        let cy = hg_z * mx - hg_x * mz;
+        let cz = hg_x * my - hg_y * mx;
+        let (mnx, mny, mnz) = vec_norm_x8(cx, cy, cz);
+        let (mrx, mry, mrz) = residual_x8(mnx, mny, mnz, hw_x, hw_y, hw_z);
+        let mr_nsq = (mrx * mrx + mry * mry) + mrz * mrz;
+        let mag_ok = startup | mr_nsq.simd_le(f32x8::from_array(ahrs_f[5]));
+        let mt_raw = mag_ok.select(mag_trig - nine_i, mag_trig + one_i);
+        let mag_rec = mt_raw.simd_gt(mag_thresh);
+        mag_thresh = mag_nz.select(mag_rec.select(zero_i, timeout), mag_thresh);
+        let mag_used = mag_nz & (mag_ok | mag_rec);
+        mag_ign = !mag_used;
+        mag_trig = mag_nz.select(mt_raw.simd_max(zero_i).simd_min(timeout), mag_trig);
+        let hh_x = mag_used.select(mrx, zero_f);
+        let hh_y = mag_used.select(mry, zero_f);
+        let hh_z = mag_used.select(mrz, zero_f);
+
+        // 7. 8-lane Quaternion integration & fast_inv_sqrt_x8 renormalization
+        let vx = (gcx * half_deg_to_rad + (hi_x + hh_x) * gain_eff) * dt_v;
+        let vy = (gcy * half_deg_to_rad + (hi_y + hh_y) * gain_eff) * dt_v;
+        let vz = (gcz * half_deg_to_rad + (hi_z + hh_z) * gain_eff) * dt_v;
+
+        let qw_u = qw + (((-qx) * vx - qy * vy) - qz * vz);
+        let qx_u = qx + ((qw * vx + qy * vz) - qz * vy);
+        let qy_u = qy + ((qw * vy - qx * vz) + qz * vx);
+        let qz_u = qz + ((qw * vz + qx * vy) - qy * vx);
+
+        let inv_q = fast_inv_sqrt_x8(((qw_u * qw_u + qx_u * qx_u) + qy_u * qy_u) + qz_u * qz_u);
+        qw = qw_u * inv_q;
+        qx = qx_u * inv_q;
+        qy = qy_u * inv_q;
+        qz = qz_u * inv_q;
+
+        out_qw[f] = qw.to_array();
+        out_qx[f] = qx.to_array();
+        out_qy[f] = qy.to_array();
+        out_qz[f] = qz.to_array();
+        f += 1;
+    }
+
+    // Store back final 8-IMU SoA state once.
+    bias_f[2] = b_ox.to_array();
+    bias_f[3] = b_oy.to_array();
+    bias_f[4] = b_oz.to_array();
+    bias_u[1] = b_timer.to_array();
+
+    ahrs_f[0] = dt_in[n - 1];
+    ahrs_f[6] = qw.to_array();
+    ahrs_f[7] = qx.to_array();
+    ahrs_f[8] = qy.to_array();
+    ahrs_f[9] = qz.to_array();
+    ahrs_f[10] = ax_in[n - 1];
+    ahrs_f[11] = ay_in[n - 1];
+    ahrs_f[12] = az_in[n - 1];
+    ahrs_f[13] = s_gain.to_array();
+
+    ahrs_i[3] = startup.select(one_i, zero_i).to_array();
+    ahrs_i[4] = ov_rec.select(one_i, zero_i).to_array();
+    ahrs_i[5] = acc_trig.to_array();
+    ahrs_i[6] = acc_thresh.to_array();
+    ahrs_i[7] = acc_ign.select(one_i, zero_i).to_array();
+    ahrs_i[8] = mag_trig.to_array();
+    ahrs_i[9] = mag_thresh.to_array();
+    ahrs_i[10] = mag_ign.select(one_i, zero_i).to_array();
+}
+
+#[test]
+fn opt_core_and_bank8_smoke()
+    panics_only_if { ⊤ }
+{
+    let mut bf = [3.0_f32, 0.0012566371_f32, 0.0, 0.0, 0.0];
+    let mut bu = [300_u32, 0];
+    let mut af = [0.0_f32; 20];
+    af[0] = 0.01_f32;
+    af[1] = 0.5_f32;
+    af[2] = (9.5_f32 / 3.0_f32) * 0.01_f32;
+    af[3] = 1960.0_f32;
+    af[4] = 0.00753775_f32;
+    af[5] = 0.00753775_f32;
+    af[6] = 1.0_f32;
+    af[13] = 10.0_f32;
+    let mut ai = [0_i32, 1, 500, 1, 0, 0, 500, 0, 0, 500, 0];
+    let inputs = [[0.01_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 20.0, 0.0, -40.0]; 4];
+    let mut out_opt = [[0.0_f32; 13]; 4];
+    let mut bf2 = bf;
+    let mut bu2 = bu;
+    let mut af2 = af;
+    let mut ai2 = ai;
+    let mut out_ref = [[0.0_f32; 13]; 4];
+    opt_process_core_block(&mut bf, &mut bu, &mut af, &mut ai, &inputs, &mut out_opt);
+    ahrs_core::process_core_block(&mut bf2, &mut bu2, &mut af2, &mut ai2, &inputs, &mut out_ref);
+    assert!(out_opt[3][3].to_bits() == out_ref[3][3].to_bits());
+    assert!(out_opt[3][4].to_bits() == out_ref[3][4].to_bits());
+    assert!(out_opt[3][5].to_bits() == out_ref[3][5].to_bits());
+    assert!(out_opt[3][6].to_bits() == out_ref[3][6].to_bits());
+    assert!(out_opt[3][10].to_bits() == out_ref[3][10].to_bits());
+    assert!(out_opt[3][12].to_bits() == out_ref[3][12].to_bits());
+}

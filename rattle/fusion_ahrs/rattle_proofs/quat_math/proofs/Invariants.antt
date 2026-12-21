@@ -1,0 +1,14 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.quat_math.crate.given use project_accel_block-given
+from RattleGenerated.Prelude use length, ◌-◌, ◌≤◌, ◌≡◌
+
+abbrev pub project_accel_block {𝓁} : project_accel_block-given {𝓁, _}
+project_accel_block = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.lin_out.old ≡ length now.args.lin_out.old)
+    × (length now.earth_out.old ≡ length now.args.earth_out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}

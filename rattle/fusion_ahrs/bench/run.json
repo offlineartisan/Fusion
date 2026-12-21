@@ -1,0 +1,73 @@
+{
+  "target": "fusion_ahrs",
+  "cpu": "AMD Ryzen 9 7900X3D 12-Core Processor",
+  "logical_cpu": 0,
+  "rounds": 15,
+  "seed": 42,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "git_head": "14de1df4f05202a6ff4996af5f0cdbc3d378bc7e",
+  "rattle_so_sha256": "3b5cebcd55c266ede7fc5913f2c9952bf3e00e55c91f80dd849bbdf0b8432776",
+  "parity_fnv1a_64": "35aec9b7d8a64f60",
+  "summary": {
+    "full_pipeline": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 137.7189,
+        "p99_ns_per_op": 405.3404,
+        "min_ns_per_op": 107.6087
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 137.5634,
+        "p99_ns_per_op": 140.3675,
+        "min_ns_per_op": 98.9339
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 132.3649,
+        "p99_ns_per_op": 140.45,
+        "min_ns_per_op": 98.7353
+      },
+      "rattle_speedup_vs_orig": 1.001,
+      "backport_speedup_vs_orig": 1.04,
+      "backport_capture_pct": 3443.1
+    },
+    "core_block": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 47.4219,
+        "p99_ns_per_op": 48.3115,
+        "min_ns_per_op": 41.7363
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 45.7804,
+        "p99_ns_per_op": 46.3561,
+        "min_ns_per_op": 37.1165
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 46.7994,
+        "p99_ns_per_op": 52.608,
+        "min_ns_per_op": 36.9076
+      },
+      "rattle_speedup_vs_orig": 1.036,
+      "backport_speedup_vs_orig": 1.013,
+      "backport_capture_pct": 37.9
+    },
+    "bank8_core": {
+      "gedk-rust-orig": {
+        "median_ns_per_op": 43.4628,
+        "p99_ns_per_op": 220.9009,
+        "min_ns_per_op": 36.3508
+      },
+      "gedk-rattle-opt": {
+        "median_ns_per_op": 7.1867,
+        "p99_ns_per_op": 7.3913,
+        "min_ns_per_op": 5.7591
+      },
+      "gedk-rust-backport": {
+        "median_ns_per_op": 6.204,
+        "p99_ns_per_op": 7.6454,
+        "min_ns_per_op": 5.2066
+      },
+      "rattle_speedup_vs_orig": 6.048,
+      "backport_speedup_vs_orig": 7.006,
+      "backport_capture_pct": 102.7
+    }
+  }
+}

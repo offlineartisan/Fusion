@@ -1,0 +1,119 @@
+//! C ABI bridge for verified `fusion_ahrs` Rattle kernels.
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.ahrs_core.specs use AhrsStateValid };
+
+#[inline]
+fn valid_ahrs_i(ahrs_i: &[i32; 11]) -> bool
+    ensures { result ≡ true → AhrsStateValid ahrs_i.now }
+{
+    let timeout = ahrs_i[2];
+    (timeout >= 0)
+        && (timeout <= 16_777_216)
+        && (ahrs_i[5] >= 0)
+        && (ahrs_i[5] <= timeout)
+        && (ahrs_i[8] >= 0)
+        && (ahrs_i[8] <= timeout)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fusion_quat_project_accel_block(
+    qs: &[[f32; 4]],
+    accels: &[[f32; 3]],
+    convention: u32,
+    lin_out: &mut [[f32; 3]],
+    earth_out: &mut [[f32; 3]],
+) {
+    quat_math::project_accel_block(qs, accels, convention, lin_out, earth_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fusion_ahrs_process_core_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 13]],
+) {
+    if !valid_ahrs_i(ahrs_i) {
+        return;
+    }
+    ahrs_core::process_core_block(bias_f, bias_u, ahrs_f, ahrs_i, inputs, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fusion_ahrs_process_telemetry_alg_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 27]],
+) {
+    if !valid_ahrs_i(ahrs_i) {
+        return;
+    }
+    ahrs_core::process_telemetry_alg_block(bias_f, bias_u, ahrs_f, ahrs_i, inputs, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fusion_opt_process_core_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 13]],
+) {
+    if !valid_ahrs_i(ahrs_i) {
+        return;
+    }
+    opt_ahrs::opt_process_core_block(bias_f, bias_u, ahrs_f, ahrs_i, inputs, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fusion_opt_process_telemetry_alg_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 27]],
+) {
+    if !valid_ahrs_i(ahrs_i) {
+        return;
+    }
+    opt_ahrs::opt_process_telemetry_alg_block(bias_f, bias_u, ahrs_f, ahrs_i, inputs, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fusion_opt_process_bank8_core(
+    bias_f: &mut [[f32; 8]; 5],
+    bias_u: &mut [[u32; 8]; 2],
+    ahrs_f: &mut [[f32; 8]; 20],
+    ahrs_i: &mut [[i32; 8]; 11],
+    dt_in: &[[f32; 8]],
+    gx_in: &[[f32; 8]],
+    gy_in: &[[f32; 8]],
+    gz_in: &[[f32; 8]],
+    ax_in: &[[f32; 8]],
+    ay_in: &[[f32; 8]],
+    az_in: &[[f32; 8]],
+    mx_in: &[[f32; 8]],
+    my_in: &[[f32; 8]],
+    mz_in: &[[f32; 8]],
+    out_qw: &mut [[f32; 8]],
+    out_qx: &mut [[f32; 8]],
+    out_qy: &mut [[f32; 8]],
+    out_qz: &mut [[f32; 8]],
+) {
+    opt_ahrs::opt_process_bank8_core(
+        bias_f, bias_u, ahrs_f, ahrs_i,
+        dt_in, gx_in, gy_in, gz_in,
+        ax_in, ay_in, az_in,
+        mx_in, my_in, mz_in,
+        out_qw, out_qx, out_qy, out_qz,
+    );
+}

@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ahrs_core.crate.given use process_core_block-given, process_telemetry_alg_block-given
+from Rattle.ahrs_core.specs use AhrsStateValid
+from RattleGenerated.Prelude use length, ◌-◌, ◌≤◌, ◌≡◌
+
+abbrev pub process_core_block {𝓁} : process_core_block-given {𝓁, _}
+process_core_block = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × AhrsStateValid now.ahrs_i.old
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub process_telemetry_alg_block {𝓁} : process_telemetry_alg_block-given {𝓁, _}
+process_telemetry_alg_block = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × AhrsStateValid now.ahrs_i.old
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}

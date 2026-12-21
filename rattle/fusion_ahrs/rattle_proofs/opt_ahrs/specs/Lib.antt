@@ -1,0 +1,2 @@
+pub from Rattle.ahrs_core.specs use AhrsStateValid
+pub from Rattle.quat_math.specs use canonicalize

@@ -1,0 +1,376 @@
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+type Num = MaybeNan<f32>;
+
+#[inline]
+fn mn(x: f32) -> Num
+    ensures { result ≡ specs.canonicalize x }
+{
+    MaybeNan::<f32>::new(x)
+}
+
+#[inline]
+fn to_f32(x: Num) -> f32
+    ensures { specs.canonicalize result ≡ x }
+{
+    f32::from_bits(x.to_bits())
+}
+
+/// Fast inverse square root matching `FusionMath.h` (magic `0x5F1F1412`, 1 Newton step).
+/// Uses sign-preserving bit shift on `u32` (bit-identical to C's `0x5F1F1412 - (i >> 1)`).
+#[inline]
+pub fn fast_inv_sqrt(x: f32) -> f32
+    ensures { specs.canonicalize result ≡ specs.fast_inv_sqrt_spec x }
+{
+    let b = x.to_bits();
+    let shifted = (b >> 1) | (b & 0x8000_0000_u32);
+    let magic = 0x5F1F_1412_u32.wrapping_sub(shifted);
+    let y = mn(f32::from_bits(magic));
+    let nx = mn(x);
+    let step = y * (mn(1.69000231_f32) - (((mn(0.714158168_f32) * nx) * y) * y));
+    to_f32(step)
+}
+
+#[inline]
+pub fn vec_is_zero(v: [f32; 3]) -> bool
+    ensures { result ≡ specs.vec_is_zero_spec v }
+{
+    (v[0] == 0.0_f32) && (v[1] == 0.0_f32) && (v[2] == 0.0_f32)
+}
+
+#[inline]
+pub fn vec_add(a: [f32; 3], b: [f32; 3]) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.vec_add_spec a b }
+{
+    [
+        to_f32(mn(a[0]) + mn(b[0])),
+        to_f32(mn(a[1]) + mn(b[1])),
+        to_f32(mn(a[2]) + mn(b[2])),
+    ]
+}
+
+#[inline]
+pub fn vec_sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.vec_sub_spec a b }
+{
+    [
+        to_f32(mn(a[0]) - mn(b[0])),
+        to_f32(mn(a[1]) - mn(b[1])),
+        to_f32(mn(a[2]) - mn(b[2])),
+    ]
+}
+
+#[inline]
+pub fn vec_scale(v: [f32; 3], s: f32) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.vec_scale_spec v s }
+{
+    let ms = mn(s);
+    [
+        to_f32(mn(v[0]) * ms),
+        to_f32(mn(v[1]) * ms),
+        to_f32(mn(v[2]) * ms),
+    ]
+}
+
+#[inline]
+pub fn vec_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.vec_cross_spec a b }
+{
+    let ax = mn(a[0]);
+    let ay = mn(a[1]);
+    let az = mn(a[2]);
+    let bx = mn(b[0]);
+    let by = mn(b[1]);
+    let bz = mn(b[2]);
+    [
+        to_f32(ay * bz - az * by),
+        to_f32(az * bx - ax * bz),
+        to_f32(ax * by - ay * bx),
+    ]
+}
+
+#[inline]
+pub fn vec_dot(a: [f32; 3], b: [f32; 3]) -> f32
+    ensures { specs.canonicalize result ≡ specs.vec_dot_spec a b }
+{
+    to_f32((mn(a[0]) * mn(b[0]) + mn(a[1]) * mn(b[1])) + mn(a[2]) * mn(b[2]))
+}
+
+#[inline]
+pub fn vec_norm_sq(v: [f32; 3]) -> f32
+    ensures { specs.canonicalize result ≡ specs.vec_norm_sq_spec v }
+{
+    let x = mn(v[0]);
+    let y = mn(v[1]);
+    let z = mn(v[2]);
+    to_f32((x * x + y * y) + z * z)
+}
+
+#[inline]
+pub fn vec_normalise(v: [f32; 3]) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.vec_normalise_spec v }
+{
+    let inv = fast_inv_sqrt(vec_norm_sq(v));
+    vec_scale(v, inv)
+}
+
+/// Zero-vector safe normalization: returns `[0.0, 0.0, 0.0]` when `v == 0`,
+/// otherwise matches `FusionVectorNormalise` bit-for-bit.
+#[inline]
+pub fn vec_normalise_safe(v: [f32; 3]) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.vec_normalise_safe_spec v }
+    ensures zero_guard { specs.vec_is_zero_spec v ≡ true → result ≡ [ specs.fzero, specs.fzero, specs.fzero ] }
+{
+    if vec_is_zero(v) {
+        [0.0_f32, 0.0_f32, 0.0_f32]
+    } else {
+        vec_normalise(v)
+    }
+}
+
+#[inline]
+pub fn quat_add(a: [f32; 4], b: [f32; 4]) -> [f32; 4]
+    ensures { specs.canon4 result ≡ specs.quat_add_spec a b }
+{
+    [
+        to_f32(mn(a[0]) + mn(b[0])),
+        to_f32(mn(a[1]) + mn(b[1])),
+        to_f32(mn(a[2]) + mn(b[2])),
+        to_f32(mn(a[3]) + mn(b[3])),
+    ]
+}
+
+#[inline]
+pub fn quat_scale(q: [f32; 4], s: f32) -> [f32; 4]
+    ensures { specs.canon4 result ≡ specs.quat_scale_spec q s }
+{
+    let ms = mn(s);
+    [
+        to_f32(mn(q[0]) * ms),
+        to_f32(mn(q[1]) * ms),
+        to_f32(mn(q[2]) * ms),
+        to_f32(mn(q[3]) * ms),
+    ]
+}
+
+#[inline]
+pub fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4]
+    ensures { specs.canon4 result ≡ specs.quat_mul_spec a b }
+{
+    let aw = mn(a[0]);
+    let ax = mn(a[1]);
+    let ay = mn(a[2]);
+    let az = mn(a[3]);
+    let bw = mn(b[0]);
+    let bx = mn(b[1]);
+    let by = mn(b[2]);
+    let bz = mn(b[3]);
+    [
+        to_f32(((aw * bw - ax * bx) - ay * by) - az * bz),
+        to_f32(((aw * bx + ax * bw) + ay * bz) - az * by),
+        to_f32(((aw * by - ax * bz) + ay * bw) + az * bx),
+        to_f32(((aw * bz + ax * by) - ay * bx) + az * bw),
+    ]
+}
+
+#[inline]
+pub fn quat_vec_mul(q: [f32; 4], v: [f32; 3]) -> [f32; 4]
+    ensures { specs.canon4 result ≡ specs.quat_vec_mul_spec q v }
+{
+    let qw = mn(q[0]);
+    let qx = mn(q[1]);
+    let qy = mn(q[2]);
+    let qz = mn(q[3]);
+    let vx = mn(v[0]);
+    let vy = mn(v[1]);
+    let vz = mn(v[2]);
+    [
+        to_f32((((-qx) * vx) - qy * vy) - qz * vz),
+        to_f32((qw * vx + qy * vz) - qz * vy),
+        to_f32((qw * vy - qx * vz) + qz * vx),
+        to_f32((qw * vz + qx * vy) - qy * vx),
+    ]
+}
+
+#[inline]
+pub fn quat_norm_sq(q: [f32; 4]) -> f32
+    ensures { specs.canonicalize result ≡ specs.quat_norm_sq_spec q }
+{
+    let w = mn(q[0]);
+    let x = mn(q[1]);
+    let y = mn(q[2]);
+    let z = mn(q[3]);
+    to_f32(((w * w + x * x) + y * y) + z * z)
+}
+
+#[inline]
+pub fn quat_normalise(q: [f32; 4]) -> [f32; 4]
+    ensures { specs.canon4 result ≡ specs.quat_normalise_spec q }
+{
+    let inv = fast_inv_sqrt(quat_norm_sq(q));
+    quat_scale(q, inv)
+}
+
+/// Convention: `0 = NWU`, `1 = ENU`, `2 = NED`.
+#[inline]
+pub fn half_gravity(q: [f32; 4], convention: u32) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.half_gravity_spec q convention }
+{
+    let qw = mn(q[0]);
+    let qx = mn(q[1]);
+    let qy = mn(q[2]);
+    let qz = mn(q[3]);
+    if convention == 2 {
+        [
+            to_f32(qw * qy - qx * qz),
+            to_f32(mn(-1.0_f32) * (qy * qz + qw * qx)),
+            to_f32((mn(0.5_f32) - qw * qw) - qz * qz),
+        ]
+    } else {
+        [
+            to_f32(qx * qz - qw * qy),
+            to_f32(qy * qz + qw * qx),
+            to_f32((qw * qw - mn(0.5_f32)) + qz * qz),
+        ]
+    }
+}
+
+/// Convention: `0 = NWU`, `1 = ENU`, `2 = NED`.
+#[inline]
+pub fn half_west(q: [f32; 4], convention: u32) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.half_west_spec q convention }
+{
+    let qw = mn(q[0]);
+    let qx = mn(q[1]);
+    let qy = mn(q[2]);
+    let qz = mn(q[3]);
+    if convention == 0 {
+        [
+            to_f32(qx * qy + qw * qz),
+            to_f32((qw * qw - mn(0.5_f32)) + qy * qy),
+            to_f32(qy * qz - qw * qx),
+        ]
+    } else if convention == 1 {
+        [
+            to_f32((mn(0.5_f32) - qw * qw) - qx * qx),
+            to_f32(qw * qz - qx * qy),
+            to_f32(mn(-1.0_f32) * (qx * qz + qw * qy)),
+        ]
+    } else {
+        [
+            to_f32(mn(-1.0_f32) * (qx * qy + qw * qz)),
+            to_f32((mn(0.5_f32) - qw * qw) - qy * qy),
+            to_f32(qw * qx - qy * qz),
+        ]
+    }
+}
+
+#[inline]
+pub fn linear_accel(q: [f32; 4], accel: [f32; 3], convention: u32) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.linear_accel_spec q accel convention }
+{
+    let g = vec_scale(half_gravity(q, convention), 2.0_f32);
+    vec_sub(accel, g)
+}
+
+#[inline]
+pub fn earth_accel(q: [f32; 4], accel: [f32; 3], convention: u32) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.earth_accel_spec q accel convention }
+{
+    let qw = mn(q[0]);
+    let qx = mn(q[1]);
+    let qy = mn(q[2]);
+    let qz = mn(q[3]);
+    let ax = mn(accel[0]);
+    let ay = mn(accel[1]);
+    let az = mn(accel[2]);
+    let half = mn(0.5_f32);
+    let two = mn(2.0_f32);
+    let one = mn(1.0_f32);
+
+    let ex = two
+        * ((((qw * qw - half) + qx * qx) * ax + (qx * qy - qw * qz) * ay)
+            + (qx * qz + qw * qy) * az);
+    let ey = two
+        * (((qx * qy + qw * qz) * ax + ((qw * qw - half) + qy * qy) * ay)
+            + (qy * qz - qw * qx) * az);
+    let ez0 = two
+        * (((qx * qz - qw * qy) * ax + (qy * qz + qw * qx) * ay)
+            + ((qw * qw - half) + qz * qz) * az);
+    let ez = if convention == 2 {
+        ez0 + one
+    } else {
+        ez0 - one
+    };
+    [to_f32(ex), to_f32(ey), to_f32(ez)]
+}
+
+/// Proved NaN-safe unit clamp `[-1.0, 1.0]` for `asin` inputs:
+/// guaranteed `IsFinite`, `NotNan`, and `|val result| <= 1` for ALL `f32` inputs (including NaN/Inf).
+#[inline]
+pub fn clamp_unit(x: f32) -> f32
+    ensures finite { specs.IsFinite result }
+    ensures not_nan { specs.NotNan result }
+    ensures unit_bound { specs.UnitBounded result }
+{
+    if x >= -1.0_f32 {
+        if x <= 1.0_f32 {
+            x
+        } else {
+            1.0_f32
+        }
+    } else if x < -1.0_f32 {
+        -1.0_f32
+    } else {
+        0.0_f32
+    }
+}
+
+/// Coarse-grained block projection of linear and earth acceleration for `FUSION_AHRS_RATTLE=quat`.
+pub fn project_accel_block(
+    qs: &[[f32; 4]],
+    accels: &[[f32; 3]],
+    convention: u32,
+    lin_out: &mut [[f32; 3]],
+    earth_out: &mut [[f32; 3]],
+)
+    ensures len_lin { length lin_out.new ≡ length lin_out.old }
+    ensures len_earth { length earth_out.new ≡ length earth_out.old }
+{
+    let mut n = qs.len();
+    if accels.len() < n {
+        n = accels.len();
+    }
+    if lin_out.len() < n {
+        n = lin_out.len();
+    }
+    if earth_out.len() < n {
+        n = earth_out.len();
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let q = qs[i];
+        let a = accels[i];
+        lin_out[i] = linear_accel(q, a, convention);
+        earth_out[i] = earth_accel(q, a, convention);
+        i += 1;
+    }
+}
+
+#[test]
+fn quat_identity_and_zero_safety()
+    panics_only_if { ⊤ }
+{
+    let id = [1.0_f32, 0.0, 0.0, 0.0];
+    let g = half_gravity(id, 0);
+    assert!(g[0] == 0.0 && g[1] == 0.0 && g[2] == 0.5);
+    let z = vec_normalise_safe([0.0_f32, 0.0, 0.0]);
+    assert!(z[0] == 0.0 && z[1] == 0.0 && z[2] == 0.0);
+    assert!(clamp_unit(2.5_f32) == 1.0_f32);
+    assert!(clamp_unit(-2.5_f32) == -1.0_f32);
+    assert!(clamp_unit(0.25_f32) == 0.25_f32);
+    assert!(clamp_unit(f32::from_bits(0x7fc0_0000_u32)) == 0.0_f32);
+}

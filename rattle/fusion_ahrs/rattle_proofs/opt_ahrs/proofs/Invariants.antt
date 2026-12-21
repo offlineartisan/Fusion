@@ -1,0 +1,48 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.opt_ahrs.crate.given use
+    opt_process_bank8_core-given, opt_process_core_block-given,
+    opt_process_telemetry_alg_block-given
+from RattleGenerated.Prelude use length, pos, ◌-◌, ◌≤◌, ◌≤ℤ◌, ◌≡◌
+
+abbrev pub opt_process_core_block {𝓁} : opt_process_core_block-given {𝓁, _}
+opt_process_core_block = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (pos 0 ≤ℤ now.timeout)
+    × (now.timeout ≤ℤ pos 16777216)
+    × (pos 0 ≤ℤ now.acc_trig)
+    × (now.acc_trig ≤ℤ now.timeout)
+    × (pos 0 ≤ℤ now.mag_trig)
+    × (now.mag_trig ≤ℤ now.timeout)
+    × (length now.ahrs_f.old ≡ 20)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub opt_process_telemetry_alg_block {𝓁} : opt_process_telemetry_alg_block-given {𝓁, _}
+opt_process_telemetry_alg_block = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (pos 0 ≤ℤ now.timeout)
+    × (now.timeout ≤ℤ pos 16777216)
+    × (pos 0 ≤ℤ now.acc_trig)
+    × (now.acc_trig ≤ℤ now.timeout)
+    × (pos 0 ≤ℤ now.mag_trig)
+    × (now.mag_trig ≤ℤ now.timeout)
+    × (length now.ahrs_f.old ≡ 20)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub opt_process_bank8_core {𝓁} : opt_process_bank8_core-given {𝓁, _}
+opt_process_bank8_core = record {
+  loop-f = λ now.
+    (now.f ≤ now.n)
+    × (length now.out_qw.old ≡ length now.args.out_qw.old)
+    × (length now.out_qx.old ≡ length now.args.out_qx.old)
+    × (length now.out_qy.old ≡ length now.args.out_qy.old)
+    × (length now.out_qz.old ≡ length now.args.out_qz.old);
+  loop-f-measure = λ now. now.n - now.f;
+}

@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.opt_ahrs.crate.needs use opt_process_bank8_core-loop-f-preserved-goal
+from RattleIntegers.Proofs.Integer use integers
+from native.List use elements, get_elem?-eq-get_or, lengths
+
+pub ruleset default_tactic = (with_elements, elements, lengths, get_elem?-eq-get_or, integers)
+
+pub opt_process_bank8_core-loop-f-preserved {𝓁} : opt_process_bank8_core-loop-f-preserved-goal {𝓁}
+opt_process_bank8_core-loop-f-preserved known =
+    ( omega
+    , grind only (lengths, known.loop-f.invariant)
+    , grind only (lengths, known.loop-f.invariant)
+    , grind only (lengths, known.loop-f.invariant)
+    , grind only (lengths, known.loop-f.invariant)
+    )

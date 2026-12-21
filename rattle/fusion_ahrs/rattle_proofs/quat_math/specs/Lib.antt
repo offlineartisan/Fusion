@@ -1,0 +1,325 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use Bool, List, [], bit_and, bit_or, cond, eqb, false, true, ◌&&◌, ◌∷◌
+from RattleFloats.Value use val
+pub from RattleFloats.Value use IsFinite
+pub from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Bits use of_bits, to_bits
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary32, fin, neg
+pub from RattleIeee.Float use canonicalize
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.List use get_or
+from reals.Rational.Rat use abs, neg as qneg, ℚ, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌≤◌ as ◌≤ℚ◌
+
+abbrev pub fzero : Float
+fzero = fin false 0 (pos 0)
+
+abbrev pub UnitBounded : Float → Type 0
+UnitBounded x = abs (val x) ≤ℚ 𝟙
+
+abbrev pub at : List Float → ℕ → Float
+at xs k = canonicalize (get_or xs k fzero)
+
+abbrev pub raw_at : List Float → ℕ → Float
+raw_at xs k = get_or xs k fzero
+
+abbrev pub canon3 : List Float → List Float
+canon3 xs = [ at xs 0, at xs 1, at xs 2 ]
+
+abbrev pub canon4 : List Float → List Float
+canon4 xs = [ at xs 0, at xs 1, at xs 2, at xs 3 ]
+
+abbrev pub fast_inv_sqrt_spec : Float → Float
+fast_inv_sqrt_spec x =
+    let b = to_bits binary32 x in
+    let shifted = bit_or (b / (2 ^ 1)) (bit_and b 2147483648) in
+    let magic = (1595872274 + 2 ^ 32 - shifted) % 2 ^ 32 in
+    let y = canonicalize (of_bits binary32 magic) in
+    let nx = canonicalize x in
+    let c1 = canonicalize (of_bits binary32 1071141375) in -- 1.69000231_f32
+    let c2 = canonicalize (of_bits binary32 1060557586) in -- 0.714158168_f32
+    mul binary32 y (sub binary32 c1 (mul binary32 (mul binary32 (mul binary32 c2 nx) y) y))
+
+abbrev pub vec_is_zero_spec : List Float → Bool
+vec_is_zero_spec v =
+    eq (raw_at v 0) fzero && eq (raw_at v 1) fzero && eq (raw_at v 2) fzero
+
+abbrev pub vec_add_spec : List Float → List Float → List Float
+vec_add_spec a b =
+    [ add binary32 (at a 0) (at b 0)
+    , add binary32 (at a 1) (at b 1)
+    , add binary32 (at a 2) (at b 2)
+    ]
+
+abbrev pub vec_sub_spec : List Float → List Float → List Float
+vec_sub_spec a b =
+    [ sub binary32 (at a 0) (at b 0)
+    , sub binary32 (at a 1) (at b 1)
+    , sub binary32 (at a 2) (at b 2)
+    ]
+
+abbrev pub vec_scale_spec : List Float → Float → List Float
+vec_scale_spec v s =
+    let ms = canonicalize s in
+    [ mul binary32 (at v 0) ms
+    , mul binary32 (at v 1) ms
+    , mul binary32 (at v 2) ms
+    ]
+
+abbrev pub vec_cross_spec : List Float → List Float → List Float
+vec_cross_spec a b =
+    let ax = at a 0 in
+    let ay = at a 1 in
+    let az = at a 2 in
+    let bx = at b 0 in
+    let by = at b 1 in
+    let bz = at b 2 in
+    [ sub binary32 (mul binary32 ay bz) (mul binary32 az by)
+    , sub binary32 (mul binary32 az bx) (mul binary32 ax bz)
+    , sub binary32 (mul binary32 ax by) (mul binary32 ay bx)
+    ]
+
+abbrev pub vec_dot_spec : List Float → List Float → Float
+vec_dot_spec a b =
+    add binary32
+        (add binary32 (mul binary32 (at a 0) (at b 0)) (mul binary32 (at a 1) (at b 1)))
+        (mul binary32 (at a 2) (at b 2))
+
+abbrev pub vec_norm_sq_spec : List Float → Float
+vec_norm_sq_spec v =
+    let x = at v 0 in
+    let y = at v 1 in
+    let z = at v 2 in
+    add binary32 (add binary32 (mul binary32 x x) (mul binary32 y y)) (mul binary32 z z)
+
+abbrev pub vec_normalise_spec : List Float → List Float
+vec_normalise_spec v =
+    let inv = fast_inv_sqrt_spec (vec_norm_sq_spec v) in
+    vec_scale_spec v inv
+
+abbrev pub vec_normalise_safe_spec : List Float → List Float
+vec_normalise_safe_spec v =
+    cond (vec_is_zero_spec v) [ fzero, fzero, fzero ] (vec_normalise_spec v)
+
+abbrev pub quat_add_spec : List Float → List Float → List Float
+quat_add_spec a b =
+    [ add binary32 (at a 0) (at b 0)
+    , add binary32 (at a 1) (at b 1)
+    , add binary32 (at a 2) (at b 2)
+    , add binary32 (at a 3) (at b 3)
+    ]
+
+abbrev pub quat_scale_spec : List Float → Float → List Float
+quat_scale_spec q s =
+    let ms = canonicalize s in
+    [ mul binary32 (at q 0) ms
+    , mul binary32 (at q 1) ms
+    , mul binary32 (at q 2) ms
+    , mul binary32 (at q 3) ms
+    ]
+
+abbrev pub quat_mul_spec : List Float → List Float → List Float
+quat_mul_spec a b =
+    let aw = at a 0 in
+    let ax = at a 1 in
+    let ay = at a 2 in
+    let az = at a 3 in
+    let bw = at b 0 in
+    let bx = at b 1 in
+    let by = at b 2 in
+    let bz = at b 3 in
+    [ sub binary32 (sub binary32 (sub binary32 (mul binary32 aw bw) (mul binary32 ax bx)) (mul binary32 ay by)) (mul binary32 az bz)
+    , sub binary32 (add binary32 (add binary32 (mul binary32 aw bx) (mul binary32 ax bw)) (mul binary32 ay bz)) (mul binary32 az by)
+    , add binary32 (add binary32 (sub binary32 (mul binary32 aw by) (mul binary32 ax bz)) (mul binary32 ay bw)) (mul binary32 az bx)
+    , add binary32 (sub binary32 (add binary32 (mul binary32 aw bz) (mul binary32 ax by)) (mul binary32 ay bx)) (mul binary32 az bw)
+    ]
+
+abbrev pub quat_vec_mul_spec : List Float → List Float → List Float
+quat_vec_mul_spec q v =
+    let qw = at q 0 in
+    let qx = at q 1 in
+    let qy = at q 2 in
+    let qz = at q 3 in
+    let vx = at v 0 in
+    let vy = at v 1 in
+    let vz = at v 2 in
+    [ sub binary32 (sub binary32 (mul binary32 (canonicalize (neg qx)) vx) (mul binary32 qy vy)) (mul binary32 qz vz)
+    , sub binary32 (add binary32 (mul binary32 qw vx) (mul binary32 qy vz)) (mul binary32 qz vy)
+    , add binary32 (sub binary32 (mul binary32 qw vy) (mul binary32 qx vz)) (mul binary32 qz vx)
+    , sub binary32 (add binary32 (mul binary32 qw vz) (mul binary32 qx vy)) (mul binary32 qy vx)
+    ]
+
+abbrev pub quat_norm_sq_spec : List Float → Float
+quat_norm_sq_spec q =
+    let w = at q 0 in
+    let x = at q 1 in
+    let y = at q 2 in
+    let z = at q 3 in
+    add binary32
+        (add binary32 (add binary32 (mul binary32 w w) (mul binary32 x x)) (mul binary32 y y))
+        (mul binary32 z z)
+
+abbrev pub quat_normalise_spec : List Float → List Float
+quat_normalise_spec q =
+    let inv = fast_inv_sqrt_spec (quat_norm_sq_spec q) in
+    quat_scale_spec q inv
+
+abbrev pub fhalf : Float
+fhalf = canonicalize (of_bits binary32 1056964608) -- 0.5_f32
+
+abbrev pub fone : Float
+fone = canonicalize (of_bits binary32 1065353216) -- 1.0_f32
+
+abbrev pub fneg_one : Float
+fneg_one = canonicalize (of_bits binary32 3212836864) -- -1.0_f32
+
+abbrev pub ftwo : Float
+ftwo = canonicalize (of_bits binary32 1073741824) -- 2.0_f32
+
+abbrev pub half_gravity_spec : List Float → ℕ → List Float
+half_gravity_spec q convention =
+    let qw = at q 0 in
+    let qx = at q 1 in
+    let qy = at q 2 in
+    let qz = at q 3 in
+    cond (eqb convention 2)
+        [ sub binary32 (mul binary32 qw qy) (mul binary32 qx qz)
+        , mul binary32 fneg_one (add binary32 (mul binary32 qy qz) (mul binary32 qw qx))
+        , sub binary32 (sub binary32 fhalf (mul binary32 qw qw)) (mul binary32 qz qz)
+        ]
+        [ sub binary32 (mul binary32 qx qz) (mul binary32 qw qy)
+        , add binary32 (mul binary32 qy qz) (mul binary32 qw qx)
+        , add binary32 (sub binary32 (mul binary32 qw qw) fhalf) (mul binary32 qz qz)
+        ]
+
+abbrev pub half_west_spec : List Float → ℕ → List Float
+half_west_spec q convention =
+    let qw = at q 0 in
+    let qx = at q 1 in
+    let qy = at q 2 in
+    let qz = at q 3 in
+    cond (eqb convention 0)
+        [ add binary32 (mul binary32 qx qy) (mul binary32 qw qz)
+        , add binary32 (sub binary32 (mul binary32 qw qw) fhalf) (mul binary32 qy qy)
+        , sub binary32 (mul binary32 qy qz) (mul binary32 qw qx)
+        ]
+        (cond (eqb convention 1)
+            [ sub binary32 (sub binary32 fhalf (mul binary32 qw qw)) (mul binary32 qx qx)
+            , sub binary32 (mul binary32 qw qz) (mul binary32 qx qy)
+            , mul binary32 fneg_one (add binary32 (mul binary32 qx qz) (mul binary32 qw qy))
+            ]
+            [ mul binary32 fneg_one (add binary32 (mul binary32 qx qy) (mul binary32 qw qz))
+            , sub binary32 (sub binary32 fhalf (mul binary32 qw qw)) (mul binary32 qy qy)
+            , sub binary32 (mul binary32 qw qx) (mul binary32 qy qz)
+            ])
+
+abbrev pub linear_accel_spec : List Float → List Float → ℕ → List Float
+linear_accel_spec q accel convention =
+    vec_sub_spec accel (vec_scale_spec (half_gravity_spec q convention) ftwo)
+
+abbrev pub earth_accel_spec : List Float → List Float → ℕ → List Float
+earth_accel_spec q accel convention =
+    let qw = at q 0 in
+    let qx = at q 1 in
+    let qy = at q 2 in
+    let qz = at q 3 in
+    let ax = at accel 0 in
+    let ay = at accel 1 in
+    let az = at accel 2 in
+    let ex = mul binary32 ftwo
+        (add binary32
+            (add binary32
+                (mul binary32 (add binary32 (sub binary32 (mul binary32 qw qw) fhalf) (mul binary32 qx qx)) ax)
+                (mul binary32 (sub binary32 (mul binary32 qx qy) (mul binary32 qw qz)) ay))
+            (mul binary32 (add binary32 (mul binary32 qx qz) (mul binary32 qw qy)) az)) in
+    let ey = mul binary32 ftwo
+        (add binary32
+            (add binary32
+                (mul binary32 (add binary32 (mul binary32 qx qy) (mul binary32 qw qz)) ax)
+                (mul binary32 (add binary32 (sub binary32 (mul binary32 qw qw) fhalf) (mul binary32 qy qy)) ay))
+            (mul binary32 (sub binary32 (mul binary32 qy qz) (mul binary32 qw qx)) az)) in
+    let ez0 = mul binary32 ftwo
+        (add binary32
+            (add binary32
+                (mul binary32 (sub binary32 (mul binary32 qx qz) (mul binary32 qw qy)) ax)
+                (mul binary32 (add binary32 (mul binary32 qy qz) (mul binary32 qw qx)) ay))
+            (mul binary32 (add binary32 (sub binary32 (mul binary32 qw qw) fhalf) (mul binary32 qz qz)) az)) in
+    let ez = cond (eqb convention 2) (add binary32 ez0 fone) (sub binary32 ez0 fone) in
+    [ ex, ey, ez ]
+
+-- ============================================================================
+-- Exact Algebraic Quaternion & 3D Vector Specs over ℚ and ℤ (Regime C)
+-- ============================================================================
+
+abbrev pub QuatQ : Type 0
+QuatQ = ℚ × ℚ × ℚ × ℚ
+
+abbrev pub Vec3Q : Type 0
+Vec3Q = ℚ × ℚ × ℚ
+
+abbrev pub q_mul_q : QuatQ → QuatQ → QuatQ
+q_mul_q a b =
+    ( a.0 *ℚ b.0 -ℚ a.1 *ℚ b.1 -ℚ a.2 *ℚ b.2 -ℚ a.3 *ℚ b.3
+    , a.0 *ℚ b.1 +ℚ a.1 *ℚ b.0 +ℚ a.2 *ℚ b.3 -ℚ a.3 *ℚ b.2
+    , a.0 *ℚ b.2 -ℚ a.1 *ℚ b.3 +ℚ a.2 *ℚ b.0 +ℚ a.3 *ℚ b.1
+    , a.0 *ℚ b.3 +ℚ a.1 *ℚ b.2 -ℚ a.2 *ℚ b.1 +ℚ a.3 *ℚ b.0
+    )
+
+abbrev pub q_conj_q : QuatQ → QuatQ
+q_conj_q q = (q.0, qneg q.1, qneg q.2, qneg q.3)
+
+abbrev pub q_norm_sq_q : QuatQ → ℚ
+q_norm_sq_q q = q.0 *ℚ q.0 +ℚ q.1 *ℚ q.1 +ℚ q.2 *ℚ q.2 +ℚ q.3 *ℚ q.3
+
+abbrev pub v_cross_q : Vec3Q → Vec3Q → Vec3Q
+v_cross_q a b =
+    ( a.1 *ℚ b.2 -ℚ a.2 *ℚ b.1
+    , a.2 *ℚ b.0 -ℚ a.0 *ℚ b.2
+    , a.0 *ℚ b.1 -ℚ a.1 *ℚ b.0
+    )
+
+abbrev pub v_dot_q : Vec3Q → Vec3Q → ℚ
+v_dot_q a b = a.0 *ℚ b.0 +ℚ a.1 *ℚ b.1 +ℚ a.2 *ℚ b.2
+
+abbrev pub v_norm_sq_q : Vec3Q → ℚ
+v_norm_sq_q v = v.0 *ℚ v.0 +ℚ v.1 *ℚ v.1 +ℚ v.2 *ℚ v.2
+
+abbrev pub v_neg_q : Vec3Q → Vec3Q
+v_neg_q v = (qneg v.0, qneg v.1, qneg v.2)
+
+abbrev pub QuatZ : Type 0
+QuatZ = ℤ × ℤ × ℤ × ℤ
+
+abbrev pub Vec3Z : Type 0
+Vec3Z = ℤ × ℤ × ℤ
+
+abbrev pub q_mul_z : QuatZ → QuatZ → QuatZ
+q_mul_z a b =
+    ( a.0 *ℤ b.0 -ℤ a.1 *ℤ b.1 -ℤ a.2 *ℤ b.2 -ℤ a.3 *ℤ b.3
+    , a.0 *ℤ b.1 +ℤ a.1 *ℤ b.0 +ℤ a.2 *ℤ b.3 -ℤ a.3 *ℤ b.2
+    , a.0 *ℤ b.2 -ℤ a.1 *ℤ b.3 +ℤ a.2 *ℤ b.0 +ℤ a.3 *ℤ b.1
+    , a.0 *ℤ b.3 +ℤ a.1 *ℤ b.2 -ℤ a.2 *ℤ b.1 +ℤ a.3 *ℤ b.0
+    )
+
+abbrev pub q_conj_z : QuatZ → QuatZ
+q_conj_z q = (q.0, neg_ℤ q.1, neg_ℤ q.2, neg_ℤ q.3)
+
+abbrev pub q_norm_sq_z : QuatZ → ℤ
+q_norm_sq_z q = q.0 *ℤ q.0 +ℤ q.1 *ℤ q.1 +ℤ q.2 *ℤ q.2 +ℤ q.3 *ℤ q.3
+
+abbrev pub v_cross_z : Vec3Z → Vec3Z → Vec3Z
+v_cross_z a b =
+    ( a.1 *ℤ b.2 -ℤ a.2 *ℤ b.1
+    , a.2 *ℤ b.0 -ℤ a.0 *ℤ b.2
+    , a.0 *ℤ b.1 -ℤ a.1 *ℤ b.0
+    )
+
+abbrev pub v_dot_z : Vec3Z → Vec3Z → ℤ
+v_dot_z a b = a.0 *ℤ b.0 +ℤ a.1 *ℤ b.1 +ℤ a.2 *ℤ b.2
+
+abbrev pub v_norm_sq_z : Vec3Z → ℤ
+v_norm_sq_z v = v.0 *ℤ v.0 +ℤ v.1 *ℤ v.1 +ℤ v.2 *ℤ v.2
+
+abbrev pub v_neg_z : Vec3Z → Vec3Z
+v_neg_z v = (neg_ℤ v.0, neg_ℤ v.1, neg_ℤ v.2)

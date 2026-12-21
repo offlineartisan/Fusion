@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+echo "==> [1/5] Bazel proof & unit test suite (0 axioms, --nocache_test_results)"
+(
+    cd "$REPO_ROOT/prototypes"
+    bazel test //fusion_ahrs/... //dsp_core/... --nocache_test_results
+)
+
+cd "$SCRIPT_DIR/gedk_app"
+
+echo "==> [2/5] cargo fmt --check"
+cargo fmt --check
+
+echo "==> [3/5] cargo test --offline --release (zero-Rattle pure Rust)"
+cargo test --offline --release
+
+echo "==> [4/5] cargo test --offline --release --features rattle"
+cargo test --offline --release --features rattle
+
+echo "==> [5/5] Parity verification across every FUSION_AHRS_RATTLE selector"
+cargo build --offline --release --features rattle --example parity_bench
+target="${CARGO_TARGET_DIR:-target}"
+bench_bin="$target/release/examples/parity_bench"
+
+for sel in rust quat ahrs all opt; do
+    echo "--- FUSION_AHRS_RATTLE=$sel ---"
+    FUSION_AHRS_RATTLE="$sel" "$bench_bin" verify
+done
+
+echo "ALL CHECKS PASSED (fusion_ahrs)"

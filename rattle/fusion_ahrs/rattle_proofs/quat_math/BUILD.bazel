@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "quat_math",
+    visibility = ["//fusion_ahrs:__subpackages__"],
+    deps = [
+        "//dsp_core",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_test(
+    name = "quat_math_test",
+    size = "small",
+    crate = ":quat_math",
+)

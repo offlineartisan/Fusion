@@ -1,0 +1,444 @@
+#![targets("x86_64-linux")]
+#![total]
+
+use core::num::MaybeNan;
+
+type Num = MaybeNan<f32>;
+
+const INITIAL_STARTUP_GAIN: f32 = 10.0_f32;
+
+#[inline]
+fn mn(x: f32) -> Num
+    ensures { result ≡ specs.canonicalize x }
+{
+    MaybeNan::<f32>::new(x)
+}
+
+#[inline]
+fn to_f32(x: Num) -> f32
+    ensures { specs.canonicalize result ≡ x }
+{
+    f32::from_bits(x.to_bits())
+}
+
+#[inline]
+fn conv_u32(c: i32) -> u32 {
+    if c == 2 {
+        2_u32
+    } else if c == 1 {
+        1_u32
+    } else {
+        0_u32
+    }
+}
+
+/// Proved bounded integer clamp matching `FusionAhrs.c::Clamp`.
+#[inline]
+pub fn clamp_i32(value: i32, min: i32, max: i32) -> i32
+    requires { min ≤ℤ max }
+    ensures lo { min ≤ℤ result }
+    ensures hi { result ≤ℤ max }
+    ensures exact { result ≡ specs.clamp_i32_spec value min max }
+{
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+/// Proved total `FusionBiasUpdate`.
+/// `state_f = [stationary_threshold, filter_coeff, offset_x, offset_y, offset_z]`
+/// `state_u = [timeout, timer]`
+#[inline]
+pub fn bias_update(
+    state_f: &mut [f32; 5],
+    state_u: &mut [u32; 2],
+    gyro: [f32; 3],
+) -> [f32; 3]
+    ensures out_gyro {
+        specs.canon3 result ≡ specs.bias_gyro_spec state_f.old gyro
+    }
+    ensures timer_ok {
+        specs.get_u state_u.old 1 ≤ specs.get_u state_u.old 0
+        → specs.get_u state_u.new 1 ≤ specs.get_u state_u.new 0
+    }
+{
+    let thresh = state_f[0];
+    let coeff = state_f[1];
+    let offset = [state_f[2], state_f[3], state_f[4]];
+    let g = quat_math::vec_sub(gyro, offset);
+
+    if (g[0].abs() > thresh) || (g[1].abs() > thresh) || (g[2].abs() > thresh) {
+        state_u[1] = 0_u32;
+        return g;
+    }
+
+    if state_u[1] < state_u[0] {
+        state_u[1] += 1_u32;
+        return g;
+    }
+
+    let delta = quat_math::vec_scale(g, coeff);
+    let next_off = quat_math::vec_add(offset, delta);
+    state_f[2] = next_off[0];
+    state_f[3] = next_off[1];
+    state_f[4] = next_off[2];
+    g
+}
+
+/// Proved zero-vector-safe residual matching `FusionAhrs.c::Residual`.
+#[inline]
+pub fn residual(sensor: [f32; 3], reference: [f32; 3]) -> [f32; 3]
+    ensures { specs.canon3 result ≡ specs.residual_spec sensor reference }
+{
+    let dot = quat_math::vec_dot(sensor, reference);
+    let cross = quat_math::vec_cross(sensor, reference);
+    if dot > 0.0_f32 {
+        cross
+    } else if quat_math::vec_is_zero(cross) {
+        [0.0_f32, 0.0_f32, 0.0_f32]
+    } else {
+        quat_math::vec_normalise(cross)
+    }
+}
+
+#[inline]
+fn overrange_step(state_f: &mut [f32; 20], state_i: &mut [i32; 11], gyro: [f32; 3])
+    requires valid { specs.AhrsStateValid state_i.old }
+    ensures valid { specs.AhrsStateValid state_i.new }
+{
+    if state_i[1] == 0 {
+        return;
+    }
+    let thr = state_f[3];
+    if (gyro[0].abs() <= thr) && (gyro[1].abs() <= thr) && (gyro[2].abs() <= thr) {
+        return;
+    }
+    let timeout = state_i[2];
+    state_i[3] = 1;
+    state_f[13] = INITIAL_STARTUP_GAIN;
+    state_i[4] = 1;
+    state_f[14] = 0.0_f32;
+    state_f[15] = 0.0_f32;
+    state_f[16] = 0.0_f32;
+    state_i[5] = 0;
+    state_i[6] = timeout;
+    state_i[7] = 0;
+    state_f[17] = 0.0_f32;
+    state_f[18] = 0.0_f32;
+    state_f[19] = 0.0_f32;
+    state_i[8] = 0;
+    state_i[9] = timeout;
+    state_i[10] = 0;
+}
+
+#[inline]
+fn startup_step(state_f: &mut [f32; 20], state_i: &mut [i32; 11]) -> f32
+    requires valid { specs.AhrsStateValid state_i.old }
+    ensures valid { specs.AhrsStateValid state_i.new }
+{
+    if state_i[3] == 0 {
+        return state_f[1];
+    }
+    let next_sg = to_f32(mn(state_f[13]) - mn(state_f[2]));
+    state_f[13] = next_sg;
+    if next_sg > state_f[1] {
+        return next_sg;
+    }
+    state_i[3] = 0;
+    state_i[4] = 0;
+    state_f[1]
+}
+
+#[inline]
+fn half_inclination_feedback(
+    state_f: &mut [f32; 20],
+    state_i: &mut [i32; 11],
+    half_grav: [f32; 3],
+    accel: [f32; 3],
+) -> [f32; 3]
+    requires valid { specs.AhrsStateValid state_i.old }
+    ensures valid { specs.AhrsStateValid state_i.new }
+    ensures accel_zero_guard {
+        specs.vec_is_zero_spec accel ≡ true → specs.get_i state_i.new 7 ≡ pos 1
+    }
+{
+    let timeout = state_i[2];
+    if quat_math::vec_is_zero(accel) {
+        state_i[7] = 1;
+        return [0.0_f32, 0.0_f32, 0.0_f32];
+    }
+
+    let res = residual(quat_math::vec_normalise(accel), half_grav);
+    state_f[14] = res[0];
+    state_f[15] = res[1];
+    state_f[16] = res[2];
+
+    let (mut ignored, trig) = if (state_i[3] != 0) || (quat_math::vec_norm_sq(res) <= state_f[4]) {
+        (0_i32, state_i[5] - 9)
+    } else {
+        (1_i32, state_i[5] + 1)
+    };
+
+    let next_thresh = if trig > state_i[6] {
+        ignored = 0;
+        0_i32
+    } else {
+        timeout
+    };
+    let next_trig = clamp_i32(trig, 0, timeout);
+
+    state_i[5] = next_trig;
+    state_i[6] = next_thresh;
+    state_i[7] = ignored;
+
+    if ignored == 0 {
+        res
+    } else {
+        [0.0_f32, 0.0_f32, 0.0_f32]
+    }
+}
+
+#[inline]
+fn half_heading_feedback(
+    state_f: &mut [f32; 20],
+    state_i: &mut [i32; 11],
+    q: [f32; 4],
+    conv: u32,
+    half_grav: [f32; 3],
+    mag: [f32; 3],
+) -> [f32; 3]
+    requires valid { specs.AhrsStateValid state_i.old }
+    ensures valid { specs.AhrsStateValid state_i.new }
+    ensures preserve_acc_ign { specs.get_i state_i.new 7 ≡ specs.get_i state_i.old 7 }
+    ensures mag_zero_guard {
+        specs.vec_is_zero_spec mag ≡ true → specs.get_i state_i.new 10 ≡ pos 1
+    }
+{
+    let timeout = state_i[2];
+    if quat_math::vec_is_zero(mag) {
+        state_i[10] = 1;
+        return [0.0_f32, 0.0_f32, 0.0_f32];
+    }
+
+    let hw = quat_math::half_west(q, conv);
+    let res = residual(
+        quat_math::vec_normalise(quat_math::vec_cross(half_grav, mag)),
+        hw,
+    );
+    state_f[17] = res[0];
+    state_f[18] = res[1];
+    state_f[19] = res[2];
+
+    let (mut ignored, trig) = if (state_i[3] != 0) || (quat_math::vec_norm_sq(res) <= state_f[5]) {
+        (0_i32, state_i[8] - 9)
+    } else {
+        (1_i32, state_i[8] + 1)
+    };
+
+    let next_thresh = if trig > state_i[9] {
+        ignored = 0;
+        0_i32
+    } else {
+        timeout
+    };
+    let next_trig = clamp_i32(trig, 0, timeout);
+
+    state_i[8] = next_trig;
+    state_i[9] = next_thresh;
+    state_i[10] = ignored;
+
+    if ignored == 0 {
+        res
+    } else {
+        [0.0_f32, 0.0_f32, 0.0_f32]
+    }
+}
+
+/// Proved total `FusionAhrsUpdate` preserving the inductive trigger-bounds invariant
+/// `AhrsStateValid` and zero-vector degenerate safety guards.
+pub fn ahrs_update(
+    state_f: &mut [f32; 20],
+    state_i: &mut [i32; 11],
+    gyro: [f32; 3],
+    accel: [f32; 3],
+    mag: [f32; 3],
+)
+    requires valid { specs.AhrsStateValid state_i.old }
+    ensures valid { specs.AhrsStateValid state_i.new }
+    ensures accel_zero_guard {
+        specs.vec_is_zero_spec accel ≡ true → specs.get_i state_i.new 7 ≡ pos 1
+    }
+    ensures mag_zero_guard {
+        specs.vec_is_zero_spec mag ≡ true → specs.get_i state_i.new 10 ≡ pos 1
+    }
+{
+    state_f[10] = accel[0];
+    state_f[11] = accel[1];
+    state_f[12] = accel[2];
+
+    overrange_step(state_f, state_i, gyro);
+    let gain = startup_step(state_f, state_i);
+
+    let pi_f32 = f32::from_bits(0x4049_0fdb_u32);
+    let half_deg_to_rad = to_f32(mn(0.5_f32) * (mn(pi_f32) / mn(180.0_f32)));
+    let half_gyro = quat_math::vec_scale(gyro, half_deg_to_rad);
+
+    let conv = conv_u32(state_i[0]);
+    let q = [state_f[6], state_f[7], state_f[8], state_f[9]];
+    let half_grav = quat_math::half_gravity(q, conv);
+
+    let half_incl = half_inclination_feedback(state_f, state_i, half_grav, accel);
+    let half_head = half_heading_feedback(state_f, state_i, q, conv, half_grav, mag);
+
+    let half_fb = quat_math::vec_add(half_incl, half_head);
+    let half_rate = quat_math::vec_add(half_gyro, quat_math::vec_scale(half_fb, gain));
+    let dq = quat_math::quat_vec_mul(q, quat_math::vec_scale(half_rate, state_f[0]));
+    let q_next = quat_math::quat_normalise(quat_math::quat_add(q, dq));
+    state_f[6] = q_next[0];
+    state_f[7] = q_next[1];
+    state_f[8] = q_next[2];
+    state_f[9] = q_next[3];
+}
+
+/// Coarse-grained baseline block runner: executes `bias_update` + `ahrs_update` +
+/// `linear_accel` + `earth_accel` across a full slice in one FFI call.
+pub fn process_core_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 13]],
+)
+    requires valid { specs.AhrsStateValid ahrs_i.old }
+    ensures valid { specs.AhrsStateValid ahrs_i.new }
+    ensures out_len { length out.new ≡ length out.old }
+{
+    let mut n = inputs.len();
+    if out.len() < n {
+        n = out.len();
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let row = inputs[i];
+        let dt = row[0];
+        let gyro = [row[1], row[2], row[3]];
+        let accel = [row[4], row[5], row[6]];
+        let mag = [row[7], row[8], row[9]];
+
+        let g_corr = bias_update(bias_f, bias_u, gyro);
+        ahrs_f[0] = dt;
+        ahrs_update(ahrs_f, ahrs_i, g_corr, accel, mag);
+
+        let conv = conv_u32(ahrs_i[0]);
+        let q = [ahrs_f[6], ahrs_f[7], ahrs_f[8], ahrs_f[9]];
+        let lin = quat_math::linear_accel(q, accel, conv);
+        let earth = quat_math::earth_accel(q, accel, conv);
+
+        out[i] = [
+            g_corr[0], g_corr[1], g_corr[2],
+            q[0], q[1], q[2], q[3],
+            lin[0], lin[1], lin[2],
+            earth[0], earth[1], earth[2],
+        ];
+        i += 1;
+    }
+}
+
+/// Coarse-grained baseline telemetry block runner: computes all algebraic outputs,
+/// flags, recovery trigger ratios, and clamped residual norms (leaving `atan2f`/`asinf` for host).
+pub fn process_telemetry_alg_block(
+    bias_f: &mut [f32; 5],
+    bias_u: &mut [u32; 2],
+    ahrs_f: &mut [f32; 20],
+    ahrs_i: &mut [i32; 11],
+    inputs: &[[f32; 10]],
+    out: &mut [[f32; 27]],
+)
+    requires valid { specs.AhrsStateValid ahrs_i.old }
+    ensures valid { specs.AhrsStateValid ahrs_i.new }
+    ensures out_len { length out.new ≡ length out.old }
+{
+    let mut n = inputs.len();
+    if out.len() < n {
+        n = out.len();
+    }
+    let mut i: usize = 0;
+    while i < n {
+        let row = inputs[i];
+        let dt = row[0];
+        let gyro = [row[1], row[2], row[3]];
+        let accel = [row[4], row[5], row[6]];
+        let mag = [row[7], row[8], row[9]];
+
+        let g_corr = bias_update(bias_f, bias_u, gyro);
+        ahrs_f[0] = dt;
+        ahrs_update(ahrs_f, ahrs_i, g_corr, accel, mag);
+
+        let conv = conv_u32(ahrs_i[0]);
+        let q = [ahrs_f[6], ahrs_f[7], ahrs_f[8], ahrs_f[9]];
+        let lin = quat_math::linear_accel(q, accel, conv);
+        let earth = quat_math::earth_accel(q, accel, conv);
+
+        let ha = [ahrs_f[14], ahrs_f[15], ahrs_f[16]];
+        let hm = [ahrs_f[17], ahrs_f[18], ahrs_f[19]];
+        let acc_sin = quat_math::clamp_unit(to_f32(mn(2.0_f32) * mn(quat_math::vec_norm_sq(ha).sqrt())));
+        let mag_sin = quat_math::clamp_unit(to_f32(mn(2.0_f32) * mn(quat_math::vec_norm_sq(hm).sqrt())));
+
+        let timeout = ahrs_i[2];
+        let acc_trig_ratio = if timeout == 0 {
+            0.0_f32
+        } else {
+            to_f32(mn(ahrs_i[5] as f32) / mn(timeout as f32))
+        };
+        let mag_trig_ratio = if timeout == 0 {
+            0.0_f32
+        } else {
+            to_f32(mn(ahrs_i[8] as f32) / mn(timeout as f32))
+        };
+
+        out[i] = [
+            g_corr[0], g_corr[1], g_corr[2],
+            q[0], q[1], q[2], q[3],
+            0.0_f32, 0.0_f32, 0.0_f32,
+            lin[0], lin[1], lin[2],
+            earth[0], earth[1], earth[2],
+            0.0_f32,
+            acc_sin,
+            if ahrs_i[7] != 0 { 1.0_f32 } else { 0.0_f32 },
+            acc_trig_ratio,
+            mag_sin,
+            if ahrs_i[10] != 0 { 1.0_f32 } else { 0.0_f32 },
+            mag_trig_ratio,
+            if ahrs_i[3] != 0 { 1.0_f32 } else { 0.0_f32 },
+            if ahrs_i[4] != 0 { 1.0_f32 } else { 0.0_f32 },
+            if ahrs_i[5] > ahrs_i[6] { 1.0_f32 } else { 0.0_f32 },
+            if ahrs_i[8] > ahrs_i[9] { 1.0_f32 } else { 0.0_f32 },
+        ];
+        i += 1;
+    }
+}
+
+#[test]
+fn ahrs_silence_zero_guard()
+    panics_only_if { ⊤ }
+{
+    let mut ahrs_f = [0.0_f32; 20];
+    ahrs_f[0] = 0.01_f32;
+    ahrs_f[1] = 0.5_f32;
+    ahrs_f[2] = (9.5_f32 / 3.0_f32) * 0.01_f32;
+    ahrs_f[3] = 1960.0_f32;
+    ahrs_f[4] = 0.00753775_f32;
+    ahrs_f[5] = 0.00753775_f32;
+    ahrs_f[6] = 1.0_f32;
+    ahrs_f[13] = 10.0_f32;
+    let mut ahrs_i = [0_i32, 1, 500, 1, 0, 0, 500, 0, 0, 500, 0];
+    ahrs_update(&mut ahrs_f, &mut ahrs_i, [0.0_f32; 3], [0.0_f32; 3], [0.0_f32; 3]);
+    assert!(ahrs_i[7] == 1 && ahrs_i[10] == 1);
+    assert!(ahrs_i[5] >= 0 && ahrs_i[5] <= 500);
+    assert!(ahrs_i[8] >= 0 && ahrs_i[8] <= 500);
+}

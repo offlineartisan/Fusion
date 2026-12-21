@@ -1,0 +1,348 @@
+{
+  "target": "fusion_ahrs",
+  "upstream_repo": "xioTechnologies/Fusion",
+  "upstream_commit": "1c688c3e924e22b3173c4475b334a9f2cf48f551",
+  "compiler": "gcc (GCC) 16.2.1 20260810",
+  "compile_flags": [
+    "-O2",
+    "-fno-fast-math",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Iupstream/Fusion",
+    "-lm"
+  ],
+  "fusion_build_defines": {
+    "FUSION_USE_NORMAL_SQRT": false,
+    "FUSION_NO_INLINE": false,
+    "note": "Default upstream configuration uses FusionFastInverseSqrt (magic 0x5F1F1412, 1 Newton step), which produces |q| ~= 1.000119 on unit vectors and avoids 0*inf NaN on zero vectors."
+  },
+  "regime": "B + C (IEEE-754 f32 exact/tight parity vs gcc -O2 -fno-fast-math -lm, IsFinite/NotNan, unit-quaternion norm invariants, zero-vector degenerate safety)",
+  "endianness": "little",
+  "dtype": "f32",
+  "ahrs_settings": {
+    "sampleRate": 100.0,
+    "convention": "FusionConventionNwu",
+    "gain": 0.5,
+    "gyroscopeRange": 2000.0,
+    "accelerationRejection": 10.0,
+    "magneticRejection": 10.0,
+    "rejectionTimeout": 5.0
+  },
+  "bias_settings": {
+    "sampleRate": 100.0,
+    "stationaryThreshold": 3.0,
+    "stationaryPeriod": 3.0,
+    "cutoffFrequencyHz": 0.02
+  },
+  "api_note": "In this upstream revision (1c688c3), FusionCompass.h exposes FusionCompass(accelerometer, magnetometer, convention) (renamed from FusionCompassCalculateHeading).",
+  "input_layout": {
+    "stride_f32": 10,
+    "stride_bytes": 40,
+    "fields": [
+      {
+        "offset": 0,
+        "name": "dt",
+        "unit": "s"
+      },
+      {
+        "offset": 1,
+        "name": "gyro_x",
+        "unit": "deg/s"
+      },
+      {
+        "offset": 2,
+        "name": "gyro_y",
+        "unit": "deg/s"
+      },
+      {
+        "offset": 3,
+        "name": "gyro_z",
+        "unit": "deg/s"
+      },
+      {
+        "offset": 4,
+        "name": "accel_x",
+        "unit": "g"
+      },
+      {
+        "offset": 5,
+        "name": "accel_y",
+        "unit": "g"
+      },
+      {
+        "offset": 6,
+        "name": "accel_z",
+        "unit": "g"
+      },
+      {
+        "offset": 7,
+        "name": "mag_x",
+        "unit": "uT"
+      },
+      {
+        "offset": 8,
+        "name": "mag_y",
+        "unit": "uT"
+      },
+      {
+        "offset": 9,
+        "name": "mag_z",
+        "unit": "uT"
+      }
+    ]
+  },
+  "golden_layout": {
+    "stride_f32": 27,
+    "stride_bytes": 108,
+    "fields": [
+      {
+        "offset": 0,
+        "name": "gyro_corr_x",
+        "unit": "deg/s"
+      },
+      {
+        "offset": 1,
+        "name": "gyro_corr_y",
+        "unit": "deg/s"
+      },
+      {
+        "offset": 2,
+        "name": "gyro_corr_z",
+        "unit": "deg/s"
+      },
+      {
+        "offset": 3,
+        "name": "q_w",
+        "unit": "1"
+      },
+      {
+        "offset": 4,
+        "name": "q_x",
+        "unit": "1"
+      },
+      {
+        "offset": 5,
+        "name": "q_y",
+        "unit": "1"
+      },
+      {
+        "offset": 6,
+        "name": "q_z",
+        "unit": "1"
+      },
+      {
+        "offset": 7,
+        "name": "euler_roll",
+        "unit": "deg"
+      },
+      {
+        "offset": 8,
+        "name": "euler_pitch",
+        "unit": "deg"
+      },
+      {
+        "offset": 9,
+        "name": "euler_yaw",
+        "unit": "deg"
+      },
+      {
+        "offset": 10,
+        "name": "linear_accel_x",
+        "unit": "g"
+      },
+      {
+        "offset": 11,
+        "name": "linear_accel_y",
+        "unit": "g"
+      },
+      {
+        "offset": 12,
+        "name": "linear_accel_z",
+        "unit": "g"
+      },
+      {
+        "offset": 13,
+        "name": "earth_accel_x",
+        "unit": "g"
+      },
+      {
+        "offset": 14,
+        "name": "earth_accel_y",
+        "unit": "g"
+      },
+      {
+        "offset": 15,
+        "name": "earth_accel_z",
+        "unit": "g"
+      },
+      {
+        "offset": 16,
+        "name": "compass_heading",
+        "unit": "deg"
+      },
+      {
+        "offset": 17,
+        "name": "acceleration_error",
+        "unit": "deg"
+      },
+      {
+        "offset": 18,
+        "name": "accelerometer_ignored",
+        "unit": "bool_0_1"
+      },
+      {
+        "offset": 19,
+        "name": "acceleration_recovery_trigger",
+        "unit": "ratio"
+      },
+      {
+        "offset": 20,
+        "name": "magnetic_error",
+        "unit": "deg"
+      },
+      {
+        "offset": 21,
+        "name": "magnetometer_ignored",
+        "unit": "bool_0_1"
+      },
+      {
+        "offset": 22,
+        "name": "magnetic_recovery_trigger",
+        "unit": "ratio"
+      },
+      {
+        "offset": 23,
+        "name": "flag_startup",
+        "unit": "bool_0_1"
+      },
+      {
+        "offset": 24,
+        "name": "flag_overrange_recovery",
+        "unit": "bool_0_1"
+      },
+      {
+        "offset": 25,
+        "name": "flag_acceleration_recovery",
+        "unit": "bool_0_1"
+      },
+      {
+        "offset": 26,
+        "name": "flag_magnetic_recovery",
+        "unit": "bool_0_1"
+      }
+    ]
+  },
+  "suites": {
+    "sensor_data": {
+      "description": "Full real IMU CSV trace (upstream/Examples/Python/sensor_data.csv) with per-sample dt = ts[i] - ts[i-1] (0.0 on frame 0)",
+      "source": "upstream/Examples/Python/sensor_data.csv",
+      "dt_mode": "csv_timestamp_diff",
+      "frames": 13514,
+      "input_file": "inputs/sensor_data.f32.bin",
+      "input_bytes": 540560,
+      "golden_file": "golden/sensor_data.f32.bin",
+      "golden_bytes": 1459512,
+      "q_norm_min": 1.0001187324523926,
+      "q_norm_max": 1.0001526893099169,
+      "nan_count": 0,
+      "inf_count": 0,
+      "flags_summary": {
+        "startup_false_frames": 13215,
+        "overrange_recovery_frames": 0,
+        "accelerometer_ignored_frames": 554,
+        "acceleration_recovery_frames": 151,
+        "magnetometer_ignored_frames": 1370,
+        "magnetic_recovery_frames": 1324
+      }
+    },
+    "silence": {
+      "description": "1024 frames of all-zero gyroscope, accelerometer, and magnetometer (zero-vector degenerate safety)",
+      "source": "synthetic",
+      "dt_mode": "fixed_0.01",
+      "frames": 1024,
+      "input_file": "inputs/silence.f32.bin",
+      "input_bytes": 40960,
+      "golden_file": "golden/silence.f32.bin",
+      "golden_bytes": 110592,
+      "q_norm_min": 1.0001187324523926,
+      "q_norm_max": 1.0001215934753418,
+      "nan_count": 0,
+      "inf_count": 0,
+      "flags_summary": {
+        "startup_false_frames": 725,
+        "overrange_recovery_frames": 0,
+        "accelerometer_ignored_frames": 1024,
+        "acceleration_recovery_frames": 0,
+        "magnetometer_ignored_frames": 1024,
+        "magnetic_recovery_frames": 0
+      }
+    },
+    "overrange_impulse": {
+      "description": "1024 frames with smooth baseline motion, 5-frame gyroscope overrange spike (2500, -2100, 2050 deg/s at frames 400..404 > 2000 deg/s range), and full 3s startup recovery",
+      "source": "synthetic",
+      "dt_mode": "fixed_0.01",
+      "frames": 1024,
+      "input_file": "inputs/overrange_impulse.f32.bin",
+      "input_bytes": 40960,
+      "golden_file": "golden/overrange_impulse.f32.bin",
+      "golden_bytes": 110592,
+      "q_norm_min": 1.0001187084473155,
+      "q_norm_max": 1.0006443929222881,
+      "nan_count": 0,
+      "inf_count": 0,
+      "flags_summary": {
+        "startup_false_frames": 422,
+        "overrange_recovery_frames": 303,
+        "accelerometer_ignored_frames": 0,
+        "acceleration_recovery_frames": 0,
+        "magnetometer_ignored_frames": 149,
+        "magnetic_recovery_frames": 0
+      }
+    },
+    "mag_rejection": {
+      "description": "2048 frames stationary with 8.0s magnetic disturbance (0, 80, -40 uT at frames 400..1199 > 5.0s rejectionTimeout) and nominal field restoration (20, 0, -40 uT)",
+      "source": "synthetic",
+      "dt_mode": "fixed_0.01",
+      "frames": 2048,
+      "input_file": "inputs/mag_rejection.f32.bin",
+      "input_bytes": 81920,
+      "golden_file": "golden/mag_rejection.f32.bin",
+      "golden_bytes": 221184,
+      "q_norm_min": 1.0001187324523926,
+      "q_norm_max": 1.0001218191965087,
+      "nan_count": 0,
+      "inf_count": 0,
+      "flags_summary": {
+        "startup_false_frames": 1749,
+        "overrange_recovery_frames": 0,
+        "accelerometer_ignored_frames": 0,
+        "acceleration_recovery_frames": 0,
+        "magnetometer_ignored_frames": 500,
+        "magnetic_recovery_frames": 752
+      }
+    },
+    "long_horizon": {
+      "description": "50000 frames (500 s) of analytic smooth ZYX 3D rotation with consistent body-frame angular rate, gravity, and magnetic field (stability, norm drift, zero NaN)",
+      "source": "synthetic",
+      "dt_mode": "fixed_0.01",
+      "frames": 50000,
+      "input_file": "inputs/long_horizon.f32.bin",
+      "input_bytes": 2000000,
+      "golden_file": "golden/long_horizon.f32.bin",
+      "golden_bytes": 5400000,
+      "q_norm_min": 1.000121428219077,
+      "q_norm_max": 1.000129800411974,
+      "nan_count": 0,
+      "inf_count": 0,
+      "flags_summary": {
+        "startup_false_frames": 49701,
+        "overrange_recovery_frames": 0,
+        "accelerometer_ignored_frames": 0,
+        "acceleration_recovery_frames": 0,
+        "magnetometer_ignored_frames": 0,
+        "magnetic_recovery_frames": 0
+      }
+    }
+  }
+}

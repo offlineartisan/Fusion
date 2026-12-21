@@ -1,0 +1,43 @@
+from Prim.Native.Nat use ℕ
+from Rattle.quat_math.specs use
+    fzero, vec_cross_spec, vec_dot_spec, vec_is_zero_spec, vec_normalise_spec, vec_sub_spec
+pub from Rattle.quat_math.specs use canon3, canonicalize, vec_is_zero_spec
+from RattleGenerated.Prelude use Bool, List, [], cond, false, true, ◌∷◌, ◌≤◌
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from RattleIntegers.Integer use ltb_ℤ, pos, ℤ, ◌≤ℤ◌
+from native.List use get_or
+
+abbrev pub get_u : List ℕ → ℕ → ℕ
+get_u xs k = get_or xs k 0
+
+abbrev pub get_i : List ℤ → ℕ → ℤ
+get_i xs k = get_or xs k (pos 0)
+
+abbrev pub get_f : List Float → ℕ → Float
+get_f xs k = get_or xs k fzero
+
+abbrev pub clamp_i32_spec : ℤ → ℤ → ℤ → ℤ
+clamp_i32_spec v lo hi = cond (ltb_ℤ v lo) lo (cond (ltb_ℤ hi v) hi v)
+
+abbrev pub bias_gyro_spec : List Float → List Float → List Float
+bias_gyro_spec state_f gyro =
+    let off = [ get_f state_f 2, get_f state_f 3, get_f state_f 4 ] in
+    vec_sub_spec gyro off
+
+abbrev pub residual_spec : List Float → List Float → List Float
+residual_spec sensor reference =
+    let dot = vec_dot_spec sensor reference in
+    let cross = vec_cross_spec sensor reference in
+    cond (lt fzero dot)
+        cross
+        (cond (vec_is_zero_spec cross) [ fzero, fzero, fzero ] (vec_normalise_spec cross))
+
+abbrev pub AhrsStateValid : List ℤ → Type 0
+AhrsStateValid st =
+    (pos 0 ≤ℤ get_i st 2)
+    × (get_i st 2 ≤ℤ pos 16777216)
+    × (pos 0 ≤ℤ get_i st 5)
+    × (get_i st 5 ≤ℤ get_i st 2)
+    × (pos 0 ≤ℤ get_i st 8)
+    × (get_i st 8 ≤ℤ get_i st 2)

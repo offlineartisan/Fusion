@@ -1,0 +1,117 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod QuatTheorems
+
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.quat_math.crate.needs use
+    clamp_unit-returns-clause-finite-goal, clamp_unit-returns-clause-not_nan-goal,
+    clamp_unit-returns-clause-unit_bound-goal
+from Rattle.quat_math.specs use IsFinite, NotNan, UnitBounded, fzero
+from RattleFloats.Ieee use Float, binary32, fin, inf, nan, of_bits
+from RattleFloats.Proofs.Bounds use finite_between, val_mono, ◌≤ᶠ◌
+from RattleFloats.Proofs.FloatOps use val-zero
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use abs, neg, ℚ, 𝟘, 𝟙, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_of_nonneg, ≤_refl
+from std.Bool use false
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements)
+
+finite_to_not_nan : (x : Float) → IsFinite x → NotNan x
+finite_to_not_nan (fin _ _ _) _ = tt
+finite_to_not_nan (inf _) never = absurd never
+finite_to_not_nan (nan _ _ _) never = absurd never
+
+zero_unit_bounded : UnitBounded (of_bits binary32 0)
+zero_unit_bounded =
+    let z : val (of_bits binary32 0) ≡ 𝟘 = val-zero false (pos 0) in
+    let zabs : abs (val (of_bits binary32 0)) ≡ 𝟘 =
+        ap abs z ∙ abs_of_nonneg ℚ_algebra 𝟘 (≤_refl ℚ_algebra 𝟘) in
+    let z_le_one : 𝟘 ≤ 𝟙 = lin (refl {A = ℚ} {a = 𝟘}) (reify atom) unfold follows in tt in
+    subst (λ v. v ≤ 𝟙) (sym zabs) z_le_one
+
+one_unit_bounded : UnitBounded (of_bits binary32 1065353216)
+unfolding val
+one_unit_bounded =
+    let v : val (of_bits binary32 1065353216) ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+    abs-≤ ℚ_algebra (val (of_bits binary32 1065353216)) 𝟙
+        (lin v (reify atom) unfold follows in tt)
+        (lin v (reify atom) unfold follows in tt)
+
+neg_one_unit_bounded : UnitBounded (of_bits binary32 3212836864)
+unfolding val
+neg_one_unit_bounded =
+    let v : val (of_bits binary32 3212836864) ≡ neg 𝟙 = ring (reify atom) unfold alike in tt in
+    abs-≤ ℚ_algebra (val (of_bits binary32 3212836864)) 𝟙
+        (lin v (reify atom) unfold follows in tt)
+        (lin v (reify atom) unfold follows in tt)
+
+between_unit_ok : (x : Float)
+    → of_bits binary32 3212836864 ≤ᶠ x
+    → x ≤ᶠ of_bits binary32 1065353216
+    → IsFinite x × UnitBounded x
+unfolding val
+between_unit_ok x hlo hhi =
+    let fx : IsFinite x =
+        finite_between (of_bits binary32 3212836864) (of_bits binary32 1065353216) x tt tt hlo hhi in
+    let vlo : val (of_bits binary32 3212836864) ≤ val x =
+        val_mono (of_bits binary32 3212836864) x tt fx hlo in
+    let vhi : val x ≤ val (of_bits binary32 1065353216) =
+        val_mono x (of_bits binary32 1065353216) fx tt hhi in
+    let lo_eq : val (of_bits binary32 3212836864) ≡ neg 𝟙 = ring (reify atom) unfold alike in tt in
+    let hi_eq : val (of_bits binary32 1065353216) ≡ 𝟙 = ring (reify atom) unfold alike in tt in
+    let bx : UnitBounded x =
+        abs-≤ ℚ_algebra (val x) 𝟙
+            (lin (vhi & hi_eq) (reify atom) unfold follows in tt)
+            (lin (vlo & lo_eq) (reify atom) unfold follows in tt) in
+    (fx, bx)
+
+pub clamp_unit-returns-clause-finite {𝓁} : clamp_unit-returns-clause-finite-goal {𝓁}
+clamp_unit-returns-clause-finite known =
+    elim known.if-x-ge.branch [
+      | inl ge ↦
+          elim ge.if-x-le.branch [
+            | inl le ↦
+                subst IsFinite (sym (ge.value-is ∙ le.value-is))
+                  (between_unit_ok known.args.x ge.if-x-ge.is le.if-x-le.is).0
+            | inr gt ↦
+                subst IsFinite (sym (ge.value-is ∙ gt.value-is)) tt
+          ]
+      | inr ng ↦
+          elim ng.if-x-lt.branch [
+            | inl lt ↦
+                subst IsFinite (sym (ng.value-is ∙ lt.value-is)) tt
+            | inr nan_case ↦
+                subst IsFinite (sym (ng.value-is ∙ nan_case.value-is)) tt
+          ]
+    ]
+
+pub clamp_unit-returns-clause-not_nan {𝓁} : clamp_unit-returns-clause-not_nan-goal {𝓁}
+clamp_unit-returns-clause-not_nan known =
+    finite_to_not_nan _ (clamp_unit-returns-clause-finite known)
+
+pub clamp_unit-returns-clause-unit_bound {𝓁} : clamp_unit-returns-clause-unit_bound-goal {𝓁}
+clamp_unit-returns-clause-unit_bound known =
+    elim known.if-x-ge.branch [
+      | inl ge ↦
+          elim ge.if-x-le.branch [
+            | inl le ↦
+                subst UnitBounded (sym (ge.value-is ∙ le.value-is))
+                  (between_unit_ok known.args.x ge.if-x-ge.is le.if-x-le.is).1
+            | inr gt ↦
+                subst UnitBounded (sym (ge.value-is ∙ gt.value-is)) one_unit_bounded
+          ]
+      | inr ng ↦
+          elim ng.if-x-lt.branch [
+            | inl lt ↦
+                subst UnitBounded (sym (ng.value-is ∙ lt.value-is)) neg_one_unit_bounded
+            | inr nan_case ↦
+                subst UnitBounded (sym (ng.value-is ∙ nan_case.value-is)) zero_unit_bounded
+          ]
+    ]

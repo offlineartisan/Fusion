@@ -1,0 +1,133 @@
+-- 0-axiom Algebraic Quaternion & 3D Vector Theorems over ℚ and ℤ.
+-- Proves:
+--   1. Quaternion norm multiplicativity (Euler's four-square identity): |p*q|^2 = |p|^2 * |q|^2
+--   2. Conjugate involution: conj (conj q) = q
+--   3. Conjugate anti-homomorphism: conj (p * q) = conj q * conj p
+--   4. Quaternion associativity: (p * q) * r = p * (q * r)
+--   5. Quaternion norm factorization: q * conj q = (|q|^2, 0, 0, 0)
+--   6. Vector cross-product orthogonality: a · (a × b) = 0 and b · (a × b) = 0
+--   7. Vector cross-product anti-commutativity: a × b = -(b × a)
+--   8. Lagrange's identity: |a × b|^2 + (a · b)^2 = |a|^2 * |b|^2
+
+from Rattle.dsp_core.specs.Lemmas.ZRing use to_rat_inj, z_to_rat
+from Rattle.quat_math.specs use
+    QuatQ, QuatZ, Vec3Q, Vec3Z, q_conj_q, q_conj_z, q_mul_q, q_mul_z, q_norm_sq_q, q_norm_sq_z,
+    v_cross_q, v_cross_z, v_dot_q, v_dot_z, v_neg_q, v_neg_z, v_norm_sq_q, v_norm_sq_z
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIntegers.Integer use pos, ◌*ℤ◌, ◌+ℤ◌
+from reals.Rational.Rat use ℚ, 𝟘, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from std.Path use refl, ◌≡◌
+
+-- ---- 1. Quaternion Multiplication Norm Multiplicativity (Euler Four-Square Identity)
+
+pub quat_mul_norm_sq_q : (p q : QuatQ)
+    → q_norm_sq_q (q_mul_q p q) ≡ q_norm_sq_q p *ℚ q_norm_sq_q q
+quat_mul_norm_sq_q p q = ring (reify atom) unfold alike in tt
+
+pub quat_mul_norm_sq_z : (p q : QuatZ)
+    → q_norm_sq_z (q_mul_z p q) ≡ q_norm_sq_z p *ℤ q_norm_sq_z q
+quat_mul_norm_sq_z p q = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- ---- 2. Conjugate Involution
+
+pub quat_conj_involutive_q : (q : QuatQ) → q_conj_q (q_conj_q q) ≡ q
+quat_conj_involutive_q q =
+    let e0 = refl in
+    let e1 = ring (reify atom) unfold alike in tt in
+    let e2 = ring (reify atom) unfold alike in tt in
+    let e3 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+pub quat_conj_involutive_z : (q : QuatZ) → q_conj_z (q_conj_z q) ≡ q
+quat_conj_involutive_z q =
+    let e0 = refl in
+    let e1 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e2 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e3 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+-- ---- 3. Conjugate Anti-Homomorphism
+
+pub quat_conj_mul_q : (p q : QuatQ) → q_conj_q (q_mul_q p q) ≡ q_mul_q (q_conj_q q) (q_conj_q p)
+quat_conj_mul_q p q =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    let e2 = ring (reify atom) unfold alike in tt in
+    let e3 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+pub quat_conj_mul_z : (p q : QuatZ) → q_conj_z (q_mul_z p q) ≡ q_mul_z (q_conj_z q) (q_conj_z p)
+quat_conj_mul_z p q =
+    let e0 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e1 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e2 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e3 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+-- ---- 4. Quaternion Multiplication Associativity
+
+pub quat_mul_assoc_q : (p q r : QuatQ) → q_mul_q (q_mul_q p q) r ≡ q_mul_q p (q_mul_q q r)
+quat_mul_assoc_q p q r =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    let e2 = ring (reify atom) unfold alike in tt in
+    let e3 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+pub quat_mul_assoc_z : (p q r : QuatZ) → q_mul_z (q_mul_z p q) r ≡ q_mul_z p (q_mul_z q r)
+quat_mul_assoc_z p q r =
+    let e0 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e1 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e2 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e3 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+-- ---- 5. Quaternion Norm Factorization
+
+pub quat_mul_conj_norm_q : (q : QuatQ) → q_mul_q q (q_conj_q q) ≡ (q_norm_sq_q q, 𝟘, 𝟘, 𝟘)
+quat_mul_conj_norm_q q =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    let e2 = ring (reify atom) unfold alike in tt in
+    let e3 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i, e2 i, e3 i)
+
+-- ---- 6. Vector Cross-Product Orthogonality
+
+pub vec_cross_ortho_left_q : (a b : Vec3Q) → v_dot_q a (v_cross_q a b) ≡ 𝟘
+vec_cross_ortho_left_q a b = ring (reify atom) unfold alike in tt
+
+pub vec_cross_ortho_right_q : (a b : Vec3Q) → v_dot_q b (v_cross_q a b) ≡ 𝟘
+vec_cross_ortho_right_q a b = ring (reify atom) unfold alike in tt
+
+pub vec_cross_ortho_left_z : (a b : Vec3Z) → v_dot_z a (v_cross_z a b) ≡ pos 0
+vec_cross_ortho_left_z a b = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+pub vec_cross_ortho_right_z : (a b : Vec3Z) → v_dot_z b (v_cross_z a b) ≡ pos 0
+vec_cross_ortho_right_z a b = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
+
+-- ---- 7. Vector Cross-Product Anti-Commutativity
+
+pub vec_cross_anticomm_q : (a b : Vec3Q) → v_cross_q a b ≡ v_neg_q (v_cross_q b a)
+vec_cross_anticomm_q a b =
+    let e0 = ring (reify atom) unfold alike in tt in
+    let e1 = ring (reify atom) unfold alike in tt in
+    let e2 = ring (reify atom) unfold alike in tt in
+    λ i. (e0 i, e1 i, e2 i)
+
+pub vec_cross_anticomm_z : (a b : Vec3Z) → v_cross_z a b ≡ v_neg_z (v_cross_z b a)
+vec_cross_anticomm_z a b =
+    let e0 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e1 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    let e2 = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt)) in
+    λ i. (e0 i, e1 i, e2 i)
+
+-- ---- 8. Lagrange's Identity
+
+pub vec_lagrange_identity_q : (a b : Vec3Q)
+    → v_norm_sq_q (v_cross_q a b) +ℚ v_dot_q a b *ℚ v_dot_q a b ≡ v_norm_sq_q a *ℚ v_norm_sq_q b
+vec_lagrange_identity_q a b = ring (reify atom) unfold alike in tt
+
+pub vec_lagrange_identity_z : (a b : Vec3Z)
+    → v_norm_sq_z (v_cross_z a b) +ℤ v_dot_z a b *ℤ v_dot_z a b ≡ v_norm_sq_z a *ℤ v_norm_sq_z b
+vec_lagrange_identity_z a b = to_rat_inj _ _ (simp z_to_rat (ring (reify atom) unfold alike in tt))
